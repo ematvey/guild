@@ -405,8 +405,8 @@ func (s *Store) IsChatEligibleForSharedMemory(ctx context.Context, orgID, profil
 			        AND (
 			          ct.chat_id = a.id
 			          OR EXISTS (
-			            SELECT 1 FROM task_swarm_members tsm
-			            WHERE tsm.org_id = $1::uuid AND tsm.task_id = ct.id AND tsm.chat_id = a.id
+			            SELECT 1 FROM swarm_peers sp
+			            WHERE sp.instance_id = ct.swarm_instance_id AND sp.chat_id = a.id
 			          )
 			        )
 			        AND (
@@ -508,8 +508,8 @@ func (s *Store) GatherDreamEvidenceWithTotal(ctx context.Context, orgID, profile
 			            AND (
 			              ct.chat_id = c.id
 			              OR EXISTS (
-			                SELECT 1 FROM task_swarm_members tsm
-			                WHERE tsm.org_id = $1::uuid AND tsm.task_id = ct.id AND tsm.chat_id = c.id
+			                SELECT 1 FROM swarm_peers sp
+			                WHERE sp.instance_id = ct.swarm_instance_id AND sp.chat_id = c.id
 			              )
 			            )
 			            AND (

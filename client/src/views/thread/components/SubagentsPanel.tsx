@@ -15,7 +15,13 @@ import { Input } from "@guild/ui/components/input";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Spinner } from "@guild/ui/components/spinner";
 import type { ChatSubagentNode } from "../../../lib/api/chats";
-import { cancelSubagent, isActiveSubagentStatus, steerSubagent } from "../../../lib/api/runtime";
+import {
+  cancelSubagent,
+  isActiveSubagentStatus,
+  listThreadSubagents,
+  steerSubagent,
+  type SubagentRunRow,
+} from "../../../lib/api/runtime";
 import { CHAT_COLUMN_CLASS } from "../blocks";
 
 interface SubagentPanelItem {
@@ -124,6 +130,21 @@ function toPanelItems(chatId: string | null, nodes: readonly ChatSubagentNode[])
   return items;
 }
 
+function rowToPanelItem(row: SubagentRunRow): SubagentPanelItem {
+  return {
+    id: row.id,
+    role: row.role?.trim() || "subagent",
+    mode: row.mode?.trim() || "sync",
+    status: row.status,
+    depth: row.depth,
+    childChatId: row.child_chat_id ?? null,
+    prompt: row.prompt?.trim() || "",
+    resultSummary: row.result_text ?? undefined,
+    errorMessage: row.error_text ?? undefined,
+    createdAt: row.created_at,
+  };
+}
+
 export function SubagentsPanel({
   chatId,
   nodes,
@@ -140,15 +161,64 @@ export function SubagentsPanel({
   const [steerDraft, setSteerDraft] = useState("");
   const [steeringId, setSteeringId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [showAllCompleted, setShowAllCompleted] = useState(false);
+  const [extraCompleted, setExtraCompleted] = useState<SubagentPanelItem[] | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
 
-  // Clear local draft state when switching threads.
+  // Clear local draft & expansion state when switching threads.
   useEffect(() => {
     setSteerTargetId(null);
     setSteerDraft("");
+    setShowAllCompleted(false);
+    setExtraCompleted(null);
   }, [chatId]);
 
-  const subagents = useMemo(() => toPanelItems(chatId, nodes), [chatId, nodes]);
+  const rootMeta = useMemo(() => {
+    if (!chatId) return null;
+    return nodes.find((n) => n.thread_id === chatId || n.chat_id === chatId) ?? null;
+  }, [chatId, nodes]);
+
+  const baseSubagents = useMemo(() => toPanelItems(chatId, nodes), [chatId, nodes]);
+  const subagents = useMemo(() => {
+    if (!showAllCompleted || !extraCompleted) return baseSubagents;
+    const byId = new Map<string, SubagentPanelItem>();
+    for (const item of extraCompleted) byId.set(item.id, item);
+    // Live socket items win over fetched older snapshot for active runs.
+    for (const item of baseSubagents) byId.set(item.id, item);
+    return Array.from(byId.values()).sort((a, b) => {
+      const aActive = isActiveSubagentStatus(a.status) ? 0 : 1;
+      const bActive = isActiveSubagentStatus(b.status) ? 0 : 1;
+      if (aActive !== bActive) return aActive - bActive;
+      if (a.createdAt && b.createdAt && a.createdAt !== b.createdAt) {
+        return b.createdAt.localeCompare(a.createdAt);
+      }
+      return a.id.localeCompare(b.id);
+    });
+  }, [baseSubagents, showAllCompleted, extraCompleted]);
+
   const activeCount = subagents.filter((s) => isActiveSubagentStatus(s.status)).length;
+  const totalCount = Math.max(rootMeta?.total_children ?? 0, subagents.length);
+  const hiddenCompletedCount = showAllCompleted ? 0 : (rootMeta?.hidden_completed_count ?? 0);
+
+  const handleToggleOlder = async () => {
+    if (!chatId || loadingOlder) return;
+    if (showAllCompleted) {
+      setShowAllCompleted(false);
+      return;
+    }
+    setLoadingOlder(true);
+    try {
+      const page = await listThreadSubagents(chatId, { includeAll: true });
+      setExtraCompleted(page.subagents.map(rowToPanelItem));
+      setShowAllCompleted(true);
+    } catch (cause) {
+      toast.error("Could not load older subagents", {
+        description: cause instanceof Error ? cause.message : String(cause),
+      });
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const handleSteer = async (sub: SubagentPanelItem) => {
     const text = steerDraft.trim();
@@ -183,7 +253,7 @@ export function SubagentsPanel({
     }
   };
 
-  if (!chatId || subagents.length === 0) return null;
+  if (!chatId || (subagents.length === 0 && totalCount === 0)) return null;
 
   return (
     <div className="shrink-0 border-b border-border/70 bg-muted/25 px-3 py-1.5 sm:px-4">
@@ -203,7 +273,7 @@ export function SubagentsPanel({
             <Icon icon={GitBranchIcon} className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="font-medium text-foreground">Subagents</span>
             <span className="tabular-nums text-muted-foreground">
-              {activeCount > 0 ? `${activeCount} active · ${subagents.length} total` : `${subagents.length} total`}
+              {activeCount > 0 ? `${activeCount} active · ${totalCount} total` : `${totalCount} total`}
             </span>
           </span>
           {activeCount > 0 && (
@@ -354,6 +424,21 @@ export function SubagentsPanel({
                 </div>
               );
             })}
+
+            {(hiddenCompletedCount > 0 || showAllCompleted) && (
+              <button
+                type="button"
+                disabled={loadingOlder}
+                onClick={() => void handleToggleOlder()}
+                className="block w-full py-1 text-left text-xs text-muted-foreground hover:text-foreground"
+              >
+                {loadingOlder
+                  ? "Loading older completed subagents…"
+                  : showAllCompleted
+                    ? "Show recent completed only"
+                    : `+ ${hiddenCompletedCount} older completed · Show all`}
+              </button>
+            )}
           </div>
         )}
       </div>

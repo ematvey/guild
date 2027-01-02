@@ -2,78 +2,91 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import { reviewTask, steerTaskSwarm, type ChannelTask, type TaskSwarmState } from "../../lib/api/channel-tasks";
-import { TaskReviewBar } from "./TaskSwarmPanel";
+import { reviewTask, type ChannelTask } from "../../lib/api/channel-tasks";
+import { getSwarmInstance, setSwarmInstancePaused, updateSwarmPeer, type SwarmInstance } from "../../lib/api/swarms";
+import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
 
 vi.mock("../../lib/api/channel-tasks", () => ({
   reviewTask: vi.fn(),
-  steerTaskSwarm: vi.fn(),
+}));
+
+vi.mock("../../lib/api/swarms", () => ({
+  addSwarmPeer: vi.fn(),
+  getSwarmInstance: vi.fn(),
+  setSwarmInstancePaused: vi.fn(),
+  updateSwarmPeer: vi.fn(),
 }));
 
 const task = { id: "task", status: "needs_review" } as ChannelTask;
-const swarm = {
+
+const swarm: SwarmInstance = {
+  id: "inst-1",
   task_id: "task",
-  members: [
-    { id: "worker", handle: "analyst", role: "worker", status: "idle" },
-    { id: "lead", handle: "lead", role: "lead", status: "idle" },
+  slug: "review-1",
+  assigned: true,
+  paused: false,
+  total_turns: 4,
+  total_peers: 5,
+  dormant_count: 3,
+  peers: [
+    { id: "peer-1", handle: "analyst", working: true, status: "working", turn_count: 2 },
+    { id: "peer-2", handle: "reviewer", working: false, status: "idle", turn_count: 2 },
   ],
-  review: {
-    revision: 3,
-    can_review: true,
-    assignments: [
-      {
-        id: "result",
-        worker: "analyst",
-        supervisor: "lead",
-        brief: "Check renewals",
-        state: "completed",
-        result: "Paid only",
-        acknowledged: true,
-        stale_since: 2,
-      },
-    ],
-    revisions: [],
-  },
-} as unknown as TaskSwarmState;
+  posts: [],
+};
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
 
-describe("Scoped steering and evidence", () => {
-  it("previews a single recipient and requires renewed confirmation after evidence changes", async () => {
-    const view = render(<TaskReviewBar task={task} swarm={swarm} />);
-    fireEvent.click(view.getByText("Steer work"));
-    fireEvent.pointerDown(view.getByLabelText("Instruction scope"), { button: 0, ctrlKey: false });
-    fireEvent.click(await view.findByText("Participant · @analyst"));
-    fireEvent.change(view.getByLabelText("Steering instruction"), { target: { value: "Use paid accounts" } });
-    view.rerender(<TaskReviewBar task={task} swarm={{ ...swarm, review: { ...swarm.review!, revision: 4 } }} />);
-    const send = view.getByRole("button", { name: "Send instruction" });
-    expect(send.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(view.getByRole("button", { name: "Use latest version" }));
-    fireEvent.click(send);
-    await waitFor(() =>
-      expect(steerTaskSwarm).toHaveBeenCalledWith("task", "worker", "worker", "Use paid accounts", 4),
-    );
-  });
-  it("requires justification for stale results and binds feedback to the selected assignment", async () => {
-    const view = render(<TaskReviewBar task={task} swarm={swarm} />);
-    expect(view.getByRole("button", { name: "Approve & complete" }).hasAttribute("disabled")).toBe(true);
-    fireEvent.click(view.getByText(/Check renewals/));
-    fireEvent.click(view.getByText("Request changes to this result"));
+describe("TaskReviewBar and TaskSwarmRoster", () => {
+  it("submits pure task review approvals and change requests", async () => {
+    const view = render(<TaskReviewBar task={task} />);
+    fireEvent.click(view.getByText("Request changes"));
     await waitFor(() => expect(document.activeElement).toBe(view.getByLabelText("Review feedback")));
     fireEvent.change(view.getByLabelText("Review feedback"), { target: { value: "Check enrollment" } });
     fireEvent.click(view.getByText("Send feedback"));
-    await waitFor(() =>
-      expect(reviewTask).toHaveBeenCalledWith("task", "request_changes", "Check enrollment", 3, "result"),
-    );
+    await waitFor(() => expect(reviewTask).toHaveBeenCalledWith("task", "request_changes", "Check enrollment"));
   });
-  it("keeps review actions private to the designated reviewer", () => {
+
+  it("supports unified whole-swarm pause, per-peer pause, and on-demand dormant peer expansion", async () => {
+    const onReload = vi.fn();
+    vi.mocked(setSwarmInstancePaused).mockResolvedValue({ ...swarm, paused: true });
+    vi.mocked(updateSwarmPeer).mockResolvedValue({ ...swarm.peers[0]!, status: "paused", working: false });
+    vi.mocked(getSwarmInstance).mockResolvedValue({
+      ...swarm,
+      peers: [
+        ...swarm.peers,
+        { id: "peer-old", handle: "dormant-1", working: false, status: "idle", dormant: true, turn_count: 1 },
+      ],
+    });
+
     const view = render(
-      <TaskReviewBar task={task} swarm={{ ...swarm, review: { ...swarm.review!, can_review: false } }} />,
+      <TaskSwarmRoster
+        instanceId="inst-1"
+        swarm={swarm}
+        profiles={[]}
+        onReload={onReload}
+        onOpenChat={vi.fn()}
+        onSteerHandle={vi.fn()}
+      />,
     );
-    expect(view.queryByText("Approve & complete")).toBeNull();
-    expect(view.queryByText("Request changes to this result")).toBeNull();
+
+    // Whole-swarm pause uses unified /api/v1/swarm-instances endpoint.
+    fireEvent.click(view.getByRole("button", { name: "Pause" }));
+    await waitFor(() => expect(setSwarmInstancePaused).toHaveBeenCalledWith("inst-1", true));
+
+    // Per-peer pause.
+    fireEvent.click(view.getByRole("button", { name: "Pause @analyst" }));
+    await waitFor(() => expect(updateSwarmPeer).toHaveBeenCalledWith("inst-1", "peer-1", "paused"));
+
+    // Dormant peer expansion.
+    const showAll = view.getByRole("button", { name: "+ 3 dormant · Show all" });
+    fireEvent.click(showAll);
+    await waitFor(() => {
+      expect(getSwarmInstance).toHaveBeenCalledWith("inst-1", { includeDormant: true });
+      expect(view.getByText("@dormant-1")).toBeTruthy();
+    });
   });
 });

@@ -60,11 +60,11 @@ type chatChainRow struct {
 }
 
 type swarmMemberMatch struct {
-	TaskID    string
-	ChatID    string
-	Handle    string
-	Role      string
-	ChatTitle string
+	TaskID            string
+	SwarmInstanceSlug string
+	ChatID            string
+	Handle            string
+	ChatTitle         string
 }
 
 type taskMatch struct {
@@ -153,16 +153,17 @@ func (s *Store) GetChatProvenance(ctx context.Context, orgID, chatID string) (*C
 	}
 	chainIDs = append(chainIDs, currentChat.ID)
 
-	// 2. Look up task_swarm_members matching chat_id = ANY(chainIDs).
+	// 2. Look up swarm_peers matching chat_id = ANY(chainIDs).
 	tsmByChat := make(map[string]swarmMemberMatch)
 	tsmTaskIDs := make([]string, 0)
 	tsmTaskSeen := make(map[string]bool)
 	tsmRows, err := s.pool.Query(ctx,
-		`SELECT m.task_id::text, m.chat_id::text, m.handle, m.role,
+		`SELECT COALESCE(i.task_id::text, ''), COALESCE(i.slug, ''), p.chat_id::text, p.handle,
 		        COALESCE(c.title, '')
-		 FROM task_swarm_members m
-		 LEFT JOIN chats c ON c.id = m.chat_id
-		 WHERE m.org_id = $1::uuid AND m.chat_id = ANY($2::uuid[])`,
+		 FROM swarm_peers p
+		 JOIN swarm_instances i ON i.id = p.instance_id
+		 LEFT JOIN chats c ON c.id = p.chat_id
+		 WHERE i.org_id = $1::uuid AND p.chat_id = ANY($2::uuid[])`,
 		orgID, chainIDs,
 	)
 	if err != nil {
@@ -170,12 +171,12 @@ func (s *Store) GetChatProvenance(ctx context.Context, orgID, chatID string) (*C
 	}
 	for tsmRows.Next() {
 		var m swarmMemberMatch
-		if err := tsmRows.Scan(&m.TaskID, &m.ChatID, &m.Handle, &m.Role, &m.ChatTitle); err != nil {
+		if err := tsmRows.Scan(&m.TaskID, &m.SwarmInstanceSlug, &m.ChatID, &m.Handle, &m.ChatTitle); err != nil {
 			tsmRows.Close()
 			return nil, err
 		}
 		tsmByChat[m.ChatID] = m
-		if !tsmTaskSeen[m.TaskID] {
+		if m.TaskID != "" && !tsmTaskSeen[m.TaskID] {
 			tsmTaskSeen[m.TaskID] = true
 			tsmTaskIDs = append(tsmTaskIDs, m.TaskID)
 		}
@@ -245,6 +246,9 @@ func (s *Store) GetChatProvenance(ctx context.Context, orgID, chatID string) (*C
 	swarmSlug := ""
 	if matchedTask != nil {
 		swarmSlug = strings.TrimSpace(matchedTask.SwarmInstanceSlug)
+	}
+	if swarmSlug == "" && hasCurrentTSM {
+		swarmSlug = strings.TrimSpace(currentTSM.SwarmInstanceSlug)
 	}
 
 	// Build normalized ancestors slice (oldest/root first).

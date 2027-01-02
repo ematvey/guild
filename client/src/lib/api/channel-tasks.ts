@@ -3,11 +3,13 @@
 
 import type { ChannelTask as WireChannelTask, ChannelTaskStatus } from "@guild/wire/rest";
 import { request } from "./request";
+import type { SwarmInstance, SwarmStatus } from "./swarms";
 
 export type ChannelTaskAssigneeType = "member" | "profile" | "swarm" | null;
 
 export interface ChannelTask extends Omit<WireChannelTask, "assignee_type"> {
   assignee_type: ChannelTaskAssigneeType;
+  swarm_instance_id?: string | null;
   swarm_instance_slug?: string;
 }
 
@@ -166,7 +168,6 @@ export async function deleteBoardStatus(channelId: string, slug: string): Promis
 }
 
 export interface TaskComment {
-  swarm_message?: boolean;
   id: string;
   task_id: string;
   kind: "comment" | "event";
@@ -175,155 +176,18 @@ export interface TaskComment {
   author_label: string;
   author_avatar_url: string | null;
   parent_comment_id?: string | null;
-  sender_member_id?: string | null;
-  recipient_member_id?: string | null;
   sender_handle?: string;
-  recipient_handle?: string;
-  addressed_handles?: string[];
-  human_reply?: boolean;
   body: string;
   created_at: string;
 }
 
-export type TaskSwarmRole = "lead" | "worker";
-export type TaskSwarmStatus = "idle" | "working" | "paused" | "done" | "failed";
-
-export interface TaskSwarmMember {
-  id: string;
-  task_id: string;
-  profile_id: string;
-  profile_slug: string;
-  profile_label: string;
-  handle: string;
-  thread_title?: string;
-  role: TaskSwarmRole;
-  status: TaskSwarmStatus;
-  chat_id: string | null;
-  brief: string;
-  model_override: string;
-  model_route: string;
-  runtime_kind: string;
-  harness: string;
-  machine_id: string;
-  turn_count: number;
-  turn_started_at?: string | null;
-  status_reason?: string;
-  current_focus?: string;
-  last_activity_at: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface SwarmReview {
-  revision: number;
-  can_review: boolean;
-  assignments: Array<{
-    id: string;
-    worker: string;
-    supervisor: string;
-    brief: string;
-    source_assignment: string | null;
-    state: string;
-    result: unknown;
-    acknowledged: boolean;
-    stale_since: number | null;
-  }>;
-  revisions: Array<{
-    revision: number;
-    scope: "lead" | "task" | "worker" | "changes";
-    author: string;
-    message: string;
-    created_at: string;
-    assignment_id: string | null;
-    recipients: Array<{ handle: string; turn: number | null; status: TaskSwarmStatus }>;
-  }>;
-}
-
-export function steerTaskSwarm(
-  taskId: string,
-  scope: "task" | "worker",
-  memberId: string | undefined,
-  message: string,
-  revision: number,
-) {
-  return request<{ queued: number }>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/steer`, {
-    scope,
-    member_id: memberId,
-    message,
-    revision,
-  });
-}
-
-export interface SwarmWorkItem {
-  id: string;
-  title: string;
-  body: string;
-  creator: string;
-  owner: string | null;
-  state: "open" | "blocked" | "claimed" | "done";
-  depends_on: string[];
-  result: string | null;
-  revision: number;
-  created_at: string;
-  updated_at: string;
-}
-export interface SwarmArtifactVersion {
-  revision: number;
-  title: string;
-  body: string;
-  evidence: string;
-  author: string;
-  updated_at: string;
-}
-export interface SwarmArtifact extends SwarmArtifactVersion {
-  id: string;
-  kind: "artifact" | "fact" | "decision";
-  versions: SwarmArtifactVersion[];
-  disputes: Array<{
-    id: string;
-    revision: number;
-    body: string;
-    evidence: string;
-    author: string;
-    created_at: string;
-    resolution: string;
-    resolved_by: string;
-    resolved_at: string | null;
-    resolved_revision: number | null;
-    resolution_evidence: string;
-  }>;
-}
-export interface TaskSwarmState {
-  workspace?: import("./swarms").SwarmWorkspace;
-  messages?: TaskComment[];
-  work_items?: SwarmWorkItem[];
-  artifacts?: SwarmArtifact[];
-  review?: SwarmReview;
-  task_id: string;
-  paused: boolean;
-  max_turns: number;
-  total_turns: number;
-  dm_count: number;
-  members: TaskSwarmMember[];
-}
-
-export interface AddTaskSwarmMemberRequest {
-  profile_id?: string;
-  profile_slug?: string;
-  handle?: string;
-  title?: string;
-  role?: TaskSwarmRole;
-  brief?: string;
-  model_override?: string;
-  start?: boolean;
-}
+export type TaskSwarmStatus = SwarmStatus;
 
 /** Lists activity events and comments for a task. */
-export async function listTaskComments(taskId: string, includeDMs = false): Promise<TaskComment[]> {
-  const qs = includeDMs ? "?include_dms=1" : "";
+export async function listTaskComments(taskId: string): Promise<TaskComment[]> {
   const res = await request<{ comments?: TaskComment[] } | TaskComment[]>(
     "GET",
-    `/api/v1/tasks/${encodeURIComponent(taskId)}/comments${qs}`,
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`,
   );
   if (Array.isArray(res)) return res;
   return res?.comments ?? [];
@@ -334,41 +198,27 @@ export async function postTaskComment(
   taskId: string,
   body: string,
   parentCommentId?: string | null,
-  decisionAssignmentId?: string,
 ): Promise<TaskComment> {
-  const payload: { body: string; parent_comment_id?: string; decision_assignment_id?: string } = { body };
-  if (decisionAssignmentId) payload.decision_assignment_id = decisionAssignmentId;
+  const payload: { body: string; parent_comment_id?: string } = { body };
   if (parentCommentId) payload.parent_comment_id = parentCommentId;
   return request<TaskComment>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`, payload);
 }
 
-/** Loads the Design A Swarm Roster and controls state for a task. */
-export async function getTaskSwarm(taskId: string): Promise<TaskSwarmState> {
-  return request<TaskSwarmState>("GET", `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm`);
-}
-
-/** Adds/spawns a new worker into a task's Swarm Roster. */
-export async function addTaskSwarmMember(taskId: string, input: AddTaskSwarmMemberRequest): Promise<TaskSwarmMember> {
-  return request<TaskSwarmMember>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/members`, input);
-}
-
-/** Updates a single swarm member's status (e.g. 'paused' | 'idle' | 'done'). */
-export async function updateTaskSwarmMember(
+/** Loads the unified SwarmInstance linked to a task (or null if unassigned). */
+export async function getTaskSwarm(
   taskId: string,
-  memberId: string,
-  status: TaskSwarmStatus,
-): Promise<TaskSwarmMember> {
-  return request<TaskSwarmMember>(
-    "PATCH",
-    `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/members/${encodeURIComponent(memberId)}`,
-    { status },
+  opts?: { includeDormant?: boolean; limit?: number },
+): Promise<SwarmInstance | null> {
+  const qs = new URLSearchParams();
+  if (opts?.includeDormant) qs.set("include_dormant", "1");
+  if (opts?.limit && opts.limit > 0) qs.set("limit", String(opts.limit));
+  const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
+  const res = await request<SwarmInstance & { id?: string }>(
+    "GET",
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm${suffix}`,
   );
-}
-
-/** Pauses or resumes the entire swarm on a task. */
-export async function setTaskSwarmPaused(taskId: string, paused: boolean): Promise<TaskSwarmState> {
-  const action = paused ? "pause" : "resume";
-  return request<TaskSwarmState>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/swarm/${action}`);
+  if (!res || !res.id) return null;
+  return res;
 }
 
 /** Explicit review sign-off: Approve & Complete or Request Changes (waking the team). */
@@ -376,14 +226,10 @@ export async function reviewTask(
   taskId: string,
   action: "approve" | "request_changes",
   feedback?: string,
-  revision?: number,
-  assignmentId?: string,
 ): Promise<ChannelTask> {
   return request<ChannelTask>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/review`, {
     action,
     feedback: feedback ?? "",
-    revision,
-    assignment_id: assignmentId,
   });
 }
 
@@ -463,11 +309,4 @@ export async function markTaskMentionRead(taskId: string, commentId: string): Pr
     `/api/v1/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}/read`,
     {},
   );
-}
-
-export function postTaskSwarmMessage(taskId: string, body: string) {
-  return request<TaskComment>("POST", `/api/v1/tasks/${encodeURIComponent(taskId)}/comments`, {
-    body,
-    swarm_message: true,
-  });
 }

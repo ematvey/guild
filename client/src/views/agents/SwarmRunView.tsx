@@ -1,11 +1,10 @@
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
 import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import { FadeText } from "@guild/ui/components/fade-text";
-import type { ChannelTask, TaskComment, TaskSwarmState, TaskSwarmStatus } from "../../lib/api/channel-tasks";
-import type { SwarmWorkspace } from "../../lib/api/swarms";
+import type { ChannelTask, TaskComment } from "../../lib/api/channel-tasks";
+import type { SwarmInstance, SwarmPeer, SwarmStatus, SwarmWorkspace } from "../../lib/api/swarms";
 import type { ChannelMember } from "../../lib/api/channels";
 import { request } from "../../lib/api/request";
-import { TaskSharedWork } from "../channels/TaskSharedWork";
 import { formatTurnElapsed } from "./active-swarms";
 import { SwarmFoldedBody } from "./SwarmConversation";
 
@@ -27,23 +26,31 @@ export function panelRoute(route = "") {
   const panel = panels.find((x) => x === tab) ?? (base === "team" ? "team" : undefined);
   return { panel, key: decode(key), rev, expanded: size === "wide" };
 }
-type Post = Pick<
-  TaskComment,
-  "id" | "author_label" | "created_at" | "sender_handle" | "addressed_handles" | "body" | "human_reply"
->;
-type Peer = {
+type Post = {
+  id: string;
+  author_label: string;
+  created_at: string;
+  sender_handle?: string;
+  addressed_handles?: string[];
+  body: string;
+  human_reply?: boolean;
+};
+type Peer = Pick<
+  SwarmPeer,
+  | "handle"
+  | "working"
+  | "profile_label"
+  | "chat_id"
+  | "turn_count"
+  | "turn_started_at"
+  | "last_activity_at"
+  | "status_reason"
+  | "current_focus"
+  | "brief"
+  | "dormant"
+> & {
   id?: string;
-  handle: string;
-  working: boolean;
-  status?: TaskSwarmStatus;
-  profile_label?: string;
-  chat_id?: string | null;
-  turn_count?: number;
-  turn_started_at?: string | null;
-  last_activity_at?: string | null;
-  status_reason?: string;
-  current_focus?: string;
-  brief?: string;
+  status?: SwarmStatus;
 };
 type Props = {
   view: View;
@@ -53,27 +60,34 @@ type Props = {
   chat?: ReactNode;
   composer?: ReactNode;
   peers: Peer[];
+  totalPeers?: number;
+  dormantCount?: number;
+  showingAllDormant?: boolean;
+  loadingDormant?: boolean;
+  onToggleShowDormant?: () => void;
   posts: Post[];
   display: (handle: string) => string;
   task?: ChannelTask | null;
   workspace?: SwarmWorkspace;
-  roster?: TaskSwarmState | null;
+  instance?: SwarmInstance | null;
+  paused?: boolean;
+  onToggleSwarmPause?: () => void;
   onChat?: (id: string) => void;
-  onTogglePeerPause?: (memberId: string, nextPaused: boolean) => void;
+  onTogglePeerPause?: (peerId: string, nextPaused: boolean) => void;
   composerHeight: number;
   members: ChannelMember[];
   mention: (handle: string) => void;
   onTask: (id: string) => void;
   change: (v: string) => void;
 };
-const STATUS_RANK: Record<TaskSwarmStatus, number> = {
+const STATUS_RANK: Record<SwarmStatus, number> = {
   working: 0,
   failed: 1,
   paused: 2,
   idle: 3,
   done: 4,
 };
-function peerStatusLabel(status: TaskSwarmStatus) {
+function peerStatusLabel(status: SwarmStatus) {
   switch (status) {
     case "working":
       return "Working";
@@ -87,7 +101,7 @@ function peerStatusLabel(status: TaskSwarmStatus) {
       return "Idle";
   }
 }
-function peerDotClass(status: TaskSwarmStatus) {
+function peerDotClass(status: SwarmStatus) {
   switch (status) {
     case "working":
       return "bg-blue-500";
@@ -101,7 +115,7 @@ function peerDotClass(status: TaskSwarmStatus) {
       return "bg-muted-foreground/50";
   }
 }
-function peerStatusTextClass(status: TaskSwarmStatus) {
+function peerStatusTextClass(status: SwarmStatus) {
   switch (status) {
     case "working":
       return "working-shimmer font-medium";
@@ -218,10 +232,17 @@ export function SwarmRunView(props: Props) {
     view,
     route,
     peers,
+    totalPeers,
+    dormantCount = 0,
+    showingAllDormant = false,
+    loadingDormant = false,
+    onToggleShowDormant,
     posts,
     display,
     task,
-    roster,
+    instance,
+    paused: pausedProp,
+    onToggleSwarmPause,
     onChat,
     onTogglePeerPause,
     composerHeight,
@@ -237,6 +258,7 @@ export function SwarmRunView(props: Props) {
   } = props;
   const { panel, key, rev, expanded } = panelRoute(route);
   const tab = panel ?? "files";
+  const isPaused = Boolean(pausedProp ?? instance?.paused);
   const resize = useResizableWidth({
     storageKey: "guild.swarm.inspector",
     defaultWidth: 340,
@@ -249,9 +271,9 @@ export function SwarmRunView(props: Props) {
   }
   const [nowCompact, setNowCompact] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const effectiveStatus = (p: Peer): TaskSwarmStatus => {
+  const effectiveStatus = (p: Peer): SwarmStatus => {
     const base = p.status ?? (p.working ? "working" : "idle");
-    if (roster?.paused && base === "working") return "paused";
+    if (isPaused && base === "working") return "paused";
     return base;
   };
   const orderedPeers = peers.slice().sort((a, b) => STATUS_RANK[effectiveStatus(a)] - STATUS_RANK[effectiveStatus(b)]);
@@ -284,7 +306,7 @@ export function SwarmRunView(props: Props) {
   );
   const color = (h: string) => `var(--chart-${1 + (Math.max(0, handles.indexOf(h)) % 6)})`;
   const postIds = new Set(posts.map((p) => p.id));
-  const work = activity.filter((p) => !p.swarm_message && !postIds.has(p.id));
+  const work = activity.filter((p) => !postIds.has(p.id));
   const entries = [
     ...exchanges(posts.filter((p) => !alertIds.has(p.id))).map((group) => ({
       kind: "post" as const,
@@ -295,6 +317,7 @@ export function SwarmRunView(props: Props) {
     ...Array.from(topics, ([name, items]) => ({ kind: "topic" as const, time: items[0]!.time, name, items })),
     ...work.map((p) => ({ kind: "task" as const, time: p.created_at, p })),
   ].sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
+
   function update(p: Post) {
     const h = p.sender_handle;
     return (
@@ -322,7 +345,8 @@ export function SwarmRunView(props: Props) {
       </article>
     );
   }
-  function peerFocusLine(p: Peer, status: TaskSwarmStatus, latest?: Post, published?: FileInfo) {
+
+  function peerFocusLine(p: Peer, status: SwarmStatus, latest?: Post, published?: FileInfo) {
     if ((status === "paused" || status === "failed" || status === "done") && p.status_reason) {
       return p.status_reason;
     }
@@ -332,11 +356,12 @@ export function SwarmRunView(props: Props) {
     if (published) return `Published ${published.path}`;
     return status === "working" ? "Running active turn" : "Waiting for next message";
   }
+
   function stateCountsSummary() {
-    const counts: Record<TaskSwarmStatus, number> = { working: 0, failed: 0, paused: 0, idle: 0, done: 0 };
+    const counts: Record<SwarmStatus, number> = { working: 0, failed: 0, paused: 0, idle: 0, done: 0 };
     for (const p of orderedPeers) counts[effectiveStatus(p)]++;
     const items: { key: string; dot: string; text: string; cls: string }[] = [];
-    if (roster?.paused)
+    if (isPaused)
       items.push({
         key: "swarm-paused",
         dot: "bg-amber-500",
@@ -357,7 +382,7 @@ export function SwarmRunView(props: Props) {
         text: `${counts.failed} failed`,
         cls: "text-destructive font-medium",
       });
-    if (counts.paused && !roster?.paused)
+    if (counts.paused && !isPaused)
       items.push({
         key: "paused",
         dot: "bg-amber-500",
@@ -380,21 +405,19 @@ export function SwarmRunView(props: Props) {
       });
     return items;
   }
+
   function lane(p: Peer, compact = false, stacked = false) {
     const h = p.handle;
-    const m = roster?.members.find((m) => m.handle === h);
     const latest = byAuthor.get(h)?.at(-1) ?? posts.filter((x) => x.sender_handle === h).at(-1);
     const published = files.find((f) => f.author.replace(/^@/, "") === h);
     const status = effectiveStatus(p);
-    const elapsed = status === "working" ? formatTurnElapsed(p.turn_started_at ?? m?.turn_started_at, nowTick) : "";
-    const turns = p.turn_count ?? m?.turn_count;
-    const lastTime = p.last_activity_at ?? m?.last_activity_at ?? latest?.created_at;
-    const chatId = p.chat_id ?? m?.chat_id;
-    const memberId = p.id ?? m?.id;
+    const elapsed = status === "working" ? formatTurnElapsed(p.turn_started_at, nowTick) : "";
+    const turns = p.turn_count;
+    const lastTime = p.last_activity_at ?? latest?.created_at;
+    const chatId = p.chat_id;
+    const peerKey = p.id || h;
     const focus = peerFocusLine(p, status, latest, published);
-    const canPauseToggle = Boolean(
-      onTogglePeerPause && memberId && !roster?.paused && (status === "working" || status === "paused"),
-    );
+    const canPauseToggle = Boolean(onTogglePeerPause && !isPaused && (status === "working" || status === "paused"));
 
     if (compact) {
       return (
@@ -415,7 +438,7 @@ export function SwarmRunView(props: Props) {
       );
     }
 
-    const dimmed = status === "idle" || status === "done";
+    const dimmed = status === "idle" || status === "done" || Boolean(p.dormant);
     return (
       <section
         key={h}
@@ -440,9 +463,7 @@ export function SwarmRunView(props: Props) {
             {elapsed ? ` ${elapsed}` : ""}
           </span>
           <FadeText className="min-w-0 flex-1 text-muted-foreground">
-            {[p.profile_label || m?.profile_label, turns ? `${turns}t` : "", lastTime ? clock(lastTime) : ""]
-              .filter(Boolean)
-              .join(" · ")}
+            {[p.profile_label, turns ? `${turns}t` : "", lastTime ? clock(lastTime) : ""].filter(Boolean).join(" · ")}
           </FadeText>
           <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
             <button
@@ -460,7 +481,7 @@ export function SwarmRunView(props: Props) {
               <button
                 type="button"
                 className="hover:text-foreground"
-                onClick={() => onTogglePeerPause?.(memberId!, status === "working")}
+                onClick={() => onTogglePeerPause?.(peerKey, status === "working")}
               >
                 {status === "paused" ? "Resume" : "Pause"}
               </button>
@@ -489,10 +510,27 @@ export function SwarmRunView(props: Props) {
       </section>
     );
   }
-  const selected = roster?.members.find((m) => m.handle === key);
+
+  const dormantControl =
+    dormantCount > 0 && onToggleShowDormant ? (
+      <button
+        type="button"
+        disabled={loadingDormant}
+        onClick={onToggleShowDormant}
+        className="text-xs text-muted-foreground hover:text-foreground"
+      >
+        {loadingDormant
+          ? "Loading dormant…"
+          : showingAllDormant
+            ? "Hide dormant"
+            : `+ ${dormantCount} dormant · Show all`}
+      </button>
+    ) : null;
+
   const selectedPeer = orderedPeers.find((p) => p.handle === key);
   const summaryItems = stateCountsSummary();
-  const working = peers.filter((p) => p.working).length;
+  const working = peers.filter((p) => p.working || p.status === "working").length;
+  const effectiveTotal = totalPeers ?? peers.length;
   const inspectorOpen = !!panel && panel !== "closed";
   const tabs = ["files", "team", "topics", ...(task ? ["task"] : [])];
   const button = (v: string, active: boolean, click: () => void) => (
@@ -520,7 +558,7 @@ export function SwarmRunView(props: Props) {
         </button>
       )}
       <div className="mb-3 text-xs text-muted-foreground">
-        {roster?.paused ? "Paused" : working ? `${working} of ${peers.length} working` : "Idle"} ·{" "}
+        {isPaused ? "Paused" : working ? `${working} of ${effectiveTotal} working` : "Idle"} ·{" "}
         {countLabel(posts.length, "message")}
       </div>
       {alerts.map((p) => (
@@ -628,7 +666,6 @@ export function SwarmRunView(props: Props) {
               </button>
             ))}
             {!files.length && <p className={label}>No shared files yet</p>}
-            {roster && <TaskSharedWork swarm={roster} />}
           </>
         ))}
       {tab === "team" &&
@@ -649,14 +686,17 @@ export function SwarmRunView(props: Props) {
               >
                 Address @{display(key)}
               </button>
-              {(selected?.chat_id ?? selectedPeer?.chat_id) && onChat && (
-                <button onClick={() => onChat((selected?.chat_id ?? selectedPeer?.chat_id)!)}>Open thread →</button>
+              {selectedPeer?.chat_id && onChat && (
+                <button onClick={() => onChat(selectedPeer.chat_id!)}>Open thread →</button>
               )}
             </div>
             {(byAuthor.get(key) ?? []).slice().reverse().map(update)}
           </>
         ) : (
-          orderedPeers.map((p) => lane(p, false, true))
+          <>
+            {orderedPeers.map((p) => lane(p, false, true))}
+            {dormantControl && <div className="pt-2">{dormantControl}</div>}
+          </>
         ))}
       {tab === "topics" &&
         (!topics.size ? (
@@ -714,14 +754,26 @@ export function SwarmRunView(props: Props) {
                     {item.text}
                   </span>
                 ))}
+                {dormantControl}
               </div>
-              <button
-                type="button"
-                className="text-muted-foreground hover:text-foreground"
-                onClick={() => setNowCompact((prev) => !prev)}
-              >
-                {nowCompact ? "Show state" : "Compact"}
-              </button>
+              <div className="flex items-center gap-3">
+                {onToggleSwarmPause && (
+                  <button
+                    type="button"
+                    className="text-muted-foreground hover:text-foreground"
+                    onClick={onToggleSwarmPause}
+                  >
+                    {isPaused ? "Resume swarm" : "Pause swarm"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:text-foreground"
+                  onClick={() => setNowCompact((prev) => !prev)}
+                >
+                  {nowCompact ? "Show state" : "Compact"}
+                </button>
+              </div>
             </div>
             {nowCompact ? (
               <div data-scrollable className="flex gap-4 overflow-x-auto border-t border-border/45 px-5 py-1.5">

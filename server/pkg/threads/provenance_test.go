@@ -56,6 +56,7 @@ func TestGetChatProvenanceEndpoint(t *testing.T) {
 	}
 
 	taskID := crypto.UUIDv7()
+	swarmInstID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO channel_tasks (id, org_id, board_id, task_number, task_key, title, chat_id, swarm_instance_slug)
 		 VALUES ($1, $2, $3, 1, 'RES-1', 'Benchmark memory footprints', $4, 'research-swarm-4')`,
@@ -63,14 +64,27 @@ func TestGetChatProvenanceEndpoint(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert channel_task: %v", err)
 	}
-
-	// Register lead in task_swarm_members with its own instance handle (distinct from swarm_instance_slug).
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO task_swarm_members (id, org_id, task_id, profile_id, handle, role, status, chat_id)
-		 VALUES ($1, $2, $3, $4, 'research-lead-1', 'worker', 'working', $5)`,
-		crypto.UUIDv7(), f.orgID, taskID, profileID, leadChatID,
+		`INSERT INTO swarm_instances (id, org_id, slug, instructions, machine_pool, task_id, assigned)
+		 VALUES ($1, $2, 'research-swarm-4', '', '', $3, true)`,
+		swarmInstID, f.orgID, taskID,
 	); err != nil {
-		t.Fatalf("insert lead swarm member: %v", err)
+		t.Fatalf("insert swarm_instance: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE channel_tasks SET swarm_instance_id = $1 WHERE id = $2`,
+		swarmInstID, taskID,
+	); err != nil {
+		t.Fatalf("link swarm_instance: %v", err)
+	}
+
+	// Register lead in swarm_peers with its own instance handle (distinct from swarm_instance_slug).
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO swarm_peers (id, instance_id, profile_id, handle, status, chat_id)
+		 VALUES ($1, $2, $3, 'research-lead-1', 'working', $4)`,
+		crypto.UUIDv7(), swarmInstID, profileID, leadChatID,
+	); err != nil {
+		t.Fatalf("insert lead swarm peer: %v", err)
 	}
 
 	// 2. Swarm worker chat with NULL parent_chat_id (internal = TRUE).
@@ -83,11 +97,11 @@ func TestGetChatProvenanceEndpoint(t *testing.T) {
 		t.Fatalf("insert worker chat: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO task_swarm_members (id, org_id, task_id, profile_id, handle, role, status, chat_id)
-		 VALUES ($1, $2, $3, $4, 'fm-implementer-2', 'worker', 'working', $5)`,
-		crypto.UUIDv7(), f.orgID, taskID, profileID, workerChatID,
+		`INSERT INTO swarm_peers (id, instance_id, profile_id, handle, status, chat_id)
+		 VALUES ($1, $2, $3, 'fm-implementer-2', 'working', $4)`,
+		crypto.UUIDv7(), swarmInstID, profileID, workerChatID,
 	); err != nil {
-		t.Fatalf("insert worker swarm member: %v", err)
+		t.Fatalf("insert worker swarm peer: %v", err)
 	}
 
 	// 3. Nested subagent chat under the worker chat (via parent_chat_id).

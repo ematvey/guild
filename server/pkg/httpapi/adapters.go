@@ -912,9 +912,11 @@ type wireSubagentNode struct {
 	Prompt         *string `json:"prompt,omitempty"`
 	ResultSummary  *string `json:"result_summary,omitempty"`
 	ErrorMessage   *string `json:"error_message,omitempty"`
-	StartedAt      *string `json:"started_at,omitempty"`
-	FinishedAt     *string `json:"finished_at,omitempty"`
-	CreatedAt      *string `json:"created_at,omitempty"`
+	StartedAt            *string `json:"started_at,omitempty"`
+	FinishedAt           *string `json:"finished_at,omitempty"`
+	CreatedAt            *string `json:"created_at,omitempty"`
+	TotalChildren        *int    `json:"total_children,omitempty"`
+	HiddenCompletedCount *int    `json:"hidden_completed_count,omitempty"`
 }
 
 type wireChatTreeLink struct {
@@ -997,6 +999,124 @@ func mapV09SubagentStatus(raw *string) *string {
 		s = "running"
 	}
 	return &s
+}
+
+func isActiveSubagentTreeNode(n wireSubagentNode) bool {
+	s := ""
+	if n.RunStatus != nil && *n.RunStatus != "" {
+		s = *n.RunStatus
+	} else if n.Status != nil {
+		s = *n.Status
+	}
+	switch s {
+	case "spawning", "running", "waiting_approval", "queued", "pending":
+		return true
+	default:
+		return false
+	}
+}
+
+func subagentNodeRecencyKey(n wireSubagentNode) string {
+	if n.FinishedAt != nil && *n.FinishedAt != "" {
+		return *n.FinishedAt
+	}
+	if n.CreatedAt != nil && *n.CreatedAt != "" {
+		return *n.CreatedAt
+	}
+	return ""
+}
+
+// boundSubagentTreeNodes keeps the root node, all active descendants (and their
+// ancestors so tree links stay intact), plus the latest completedLimit terminal
+// descendants. The root node carries total_children and hidden_completed_count
+// so the UI can collapse older completed runs behind an on-demand expander.
+func boundSubagentTreeNodes(nodes []wireSubagentNode, rootChatID string, completedLimit int) []wireSubagentNode {
+	if len(nodes) == 0 {
+		return nodes
+	}
+	if completedLimit <= 0 {
+		completedLimit = runtime.DefaultCompletedSubagentWindow
+	}
+	byThread := make(map[string]wireSubagentNode, len(nodes))
+	for _, n := range nodes {
+		byThread[n.ThreadID] = n
+	}
+
+	keep := make(map[string]bool, len(nodes))
+	markWithAncestors := func(tid string) {
+		cur := tid
+		for hop := 0; hop < 16 && cur != ""; hop++ {
+			if keep[cur] {
+				break
+			}
+			keep[cur] = true
+			node, ok := byThread[cur]
+			if !ok || node.ParentThreadID == nil || *node.ParentThreadID == "" {
+				break
+			}
+			cur = *node.ParentThreadID
+		}
+	}
+
+	var terminal []wireSubagentNode
+	totalChildren := 0
+	for _, n := range nodes {
+		if n.ThreadID == rootChatID || n.ChatID == rootChatID {
+			keep[n.ThreadID] = true
+			continue
+		}
+		if n.RunID != nil && *n.RunID != "" {
+			totalChildren++
+		}
+		if isActiveSubagentTreeNode(n) {
+			markWithAncestors(n.ThreadID)
+		} else if n.RunID != nil && *n.RunID != "" {
+			terminal = append(terminal, n)
+		} else {
+			keep[n.ThreadID] = true
+		}
+	}
+
+	sort.SliceStable(terminal, func(i, j int) bool {
+		ki, kj := subagentNodeRecencyKey(terminal[i]), subagentNodeRecencyKey(terminal[j])
+		if ki != kj {
+			return ki > kj
+		}
+		return terminal[i].ThreadID < terminal[j].ThreadID
+	})
+
+	keptTerminal := 0
+	for _, n := range terminal {
+		if keptTerminal < completedLimit {
+			markWithAncestors(n.ThreadID)
+			keptTerminal++
+		}
+	}
+	hiddenCompleted := 0
+	for _, n := range terminal {
+		if !keep[n.ThreadID] {
+			hiddenCompleted++
+		}
+	}
+
+	out := make([]wireSubagentNode, 0, len(keep))
+	for _, n := range nodes {
+		if !keep[n.ThreadID] {
+			continue
+		}
+		if n.ThreadID == rootChatID || n.ChatID == rootChatID {
+			if totalChildren > 0 {
+				tc := totalChildren
+				n.TotalChildren = &tc
+			}
+			if hiddenCompleted > 0 {
+				hc := hiddenCompleted
+				n.HiddenCompletedCount = &hc
+			}
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 func buildSnapshotProviders(
@@ -1680,6 +1800,7 @@ func buildSnapshotProviders(
 				return nil, err
 			}
 			if len(v09Nodes) > 0 {
+				v09Nodes = boundSubagentTreeNodes(v09Nodes, chatID, runtime.DefaultCompletedSubagentWindow)
 				return json.Marshal(v09Nodes)
 			}
 

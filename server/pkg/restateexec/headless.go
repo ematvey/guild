@@ -7,7 +7,6 @@ import (
 	"hash/fnv"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/restatedev/sdk-go"
@@ -178,7 +177,7 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 		}
 		if isInternalRun {
 			title := ""
-			if crypto.IsUUID(metadata["swarm_member_id"]) {
+			if metadata != nil && crypto.IsUUID(metadata["swarm_instance_id"]) {
 				title = strings.TrimSpace(metadata["swarm_handle"])
 			}
 			if title == "" {
@@ -202,34 +201,26 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			}
 		}
 	}
-	// Bind the execution thread immediately before admission — for both newly
-	// created per-task chats and reused singleton/target chats — so live UI
-	// clicks and first-turn MCP tools (e.g. task_swarm_spawn_worker) resolve the
-	// member-to-chat binding from second 0.
+	// Bind the execution thread immediately before admission so live UI clicks
+	// and first-turn MCP tools (swarm_post, swarm_files, swarm_channel, etc.)
+	// resolve the peer-to-chat binding from second 0.
 	if isInternalRun && metadata != nil && crypto.IsUUID(chat) {
-		if instance := metadata["swarm_instance_id"]; instance != "" {
-			tag, err := a.Store.Pool.Exec(ctx, `UPDATE swarm_peers p SET chat_id=$1
-                FROM swarm_instances i JOIN teams t ON t.id=i.team_id
-                WHERE p.instance_id=i.id AND i.id=$2 AND t.org_id=$3 AND p.profile_id=$4
-                AND p.handle=$5 AND p.running AND i.ended_at IS NULL AND (p.chat_id IS NULL OR p.chat_id=$1)`,
+		boundPeer := false
+		if instance := strings.TrimSpace(metadata["swarm_instance_id"]); crypto.IsUUID(instance) {
+			tag, err := a.Store.Pool.Exec(ctx, `UPDATE swarm_peers p SET chat_id = $1, updated_at = now()
+                FROM swarm_instances i
+                WHERE p.instance_id = i.id AND i.id = $2::uuid AND i.org_id = $3::uuid
+                  AND p.profile_id = $4::uuid AND p.handle = $5
+                  AND p.status = 'working' AND NOT i.paused AND i.ended_at IS NULL
+                  AND (p.chat_id IS NULL OR p.chat_id = $1::uuid)`,
 				chat, instance, org, profile.ID, metadata["swarm_handle"])
 			if err != nil {
 				return nil, nil, err
 			}
 			if tag.RowsAffected() != 1 {
-				return nil, nil, runtime.ErrForbidden("direct swarm peer unavailable")
+				return nil, nil, runtime.ErrForbidden("swarm peer unavailable")
 			}
-		}
-		boundTask := false
-		if memberID := strings.TrimSpace(metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
-			tag, execErr := a.Store.Pool.Exec(ctx,
-				`UPDATE task_swarm_members
-					 SET chat_id = $2::uuid, updated_at = now()
-					 WHERE id = $1::uuid AND org_id = $3::uuid AND (chat_id IS NULL OR chat_id <> $2::uuid)`,
-				memberID, chat, org)
-			if execErr == nil && tag.RowsAffected() > 0 {
-				boundTask = true
-			}
+			boundPeer = true
 		}
 		if taskID := strings.TrimSpace(metadata["task_id"]); crypto.IsUUID(taskID) {
 			_, _ = a.Store.Pool.Exec(ctx,
@@ -238,7 +229,7 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 				 ON CONFLICT (task_id, chat_id) DO NOTHING`,
 				org, taskID, chat,
 			)
-			if createdInternalChat || boundTask {
+			if createdInternalChat || boundPeer {
 				var chID, projID *string
 				_ = a.Store.Pool.QueryRow(ctx,
 					`SELECT channel_id::text, project_id::text FROM channel_tasks WHERE id = $1::uuid AND org_id = $2::uuid`,
@@ -357,28 +348,10 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 		return nil, nil, apiError(err)
 	}
 	if metadata != nil && a.Store != nil && a.Store.Pool != nil {
-		if memberID := strings.TrimSpace(metadata["swarm_member_id"]); crypto.IsUUID(memberID) {
-			var consumedAt *time.Time
-			if raw := strings.TrimSpace(metadata["swarm_consumed_at"]); raw != "" {
-				if ts, pErr := time.Parse(time.RFC3339Nano, raw); pErr == nil {
-					consumedAt = &ts
-				}
-			}
-			hasMoreUnread := strings.EqualFold(strings.TrimSpace(metadata["swarm_has_more_unread"]), "true")
+		if peerID := strings.TrimSpace(metadata["swarm_peer_id"]); crypto.IsUUID(peerID) {
 			_, _ = a.Store.Pool.Exec(ctx,
-				`UPDATE task_swarm_members
-				 SET admission_pending = FALSE,
-				     last_consumed_message_at = CASE
-				       WHEN $3::timestamptz IS NOT NULL THEN GREATEST(COALESCE(last_consumed_message_at, to_timestamp(0)), $3::timestamptz)
-				       ELSE last_consumed_message_at
-				     END,
-				     pending_wakeup = CASE WHEN $4 THEN TRUE ELSE pending_wakeup END,
-				     pending_wakeup_note = CASE
-				       WHEN $4 AND pending_wakeup_note = '' THEN 'Remaining unread board messages & DMs'
-				       ELSE pending_wakeup_note
-				     END
-				 WHERE id = $1::uuid AND org_id = $2::uuid`,
-				memberID, org, consumedAt, hasMoreUnread,
+				`UPDATE swarm_peers SET admission_pending = FALSE WHERE id = $1::uuid`,
+				peerID,
 			)
 		}
 	}

@@ -235,4 +235,65 @@ describe("SubagentsPanel", () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("collapses older completed subagents behind Show all and loads them on demand", async () => {
+    const rootWithHidden: ChatSubagentNode = {
+      thread_id: CHAT_ID,
+      chat_id: CHAT_ID,
+      parent_thread_id: null,
+      agent_name: "Assistant",
+      title: "Root thread",
+      depth: 0,
+      status: "running",
+      total_children: 15,
+      hidden_completed_count: 4,
+    };
+    const recentDone = makeNode({
+      run_id: "run-recent",
+      role: "recent-worker",
+      status: "succeeded",
+      run_status: "completed",
+      result_summary: "Recent finished",
+    });
+
+    render(<SubagentsPanel chatId={CHAT_ID} nodes={[rootWithHidden, recentDone]} onOpenChat={() => {}} />);
+
+    expect(screen.getByText("15 total")).toBeTruthy();
+    const expandBtn = screen.getByRole("button", { name: "+ 4 older completed · Show all" });
+
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        subagents: [
+          {
+            id: "run-older-1",
+            org_id: "org-1",
+            parent_chat_id: CHAT_ID,
+            child_chat_id: "child-older-1",
+            role: "archived-researcher",
+            mode: "async",
+            depth: 1,
+            prompt: "Old audit",
+            status: "completed",
+            result_text: "Archived result",
+            created_at: "2025-12-31T00:00:00Z",
+          },
+        ],
+        active_count: 0,
+        completed_count: 15,
+        total_count: 15,
+        hidden_completed_count: 0,
+        has_more_completed: false,
+      }),
+    );
+
+    fireEvent.click(expandBtn);
+    await waitFor(() => {
+      expect(screen.getByText("archived-researcher")).toBeTruthy();
+      expect(screen.getByText("Archived result")).toBeTruthy();
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining(`/api/v1/threads/${CHAT_ID}/subagents?include_all=1`),
+      expect.anything(),
+    );
+  });
 });

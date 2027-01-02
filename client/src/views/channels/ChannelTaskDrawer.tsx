@@ -2,7 +2,6 @@
 // distraction-free title & description canvas, borderless key-value property
 // rows with inline dropdown pickers, agent run callout, and `Esc` to close.
 
-import { TaskSharedWork } from "./TaskSharedWork";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import {
   Add01Icon,
@@ -64,15 +63,13 @@ import {
   type ChannelTaskAssigneeType,
   type ChannelTaskStatus,
   type TaskComment,
-  type TaskSwarmState,
 } from "../../lib/api/channel-tasks";
 import { TaskResponsibility } from "./TaskResponsibility";
 import type { ChannelMember } from "../../lib/api/channels";
 import { templateMembers } from "../agents/active-swarms";
-import { listSwarms, type AgentSwarm } from "../../lib/api/swarms";
+import { listSwarms, type AgentSwarm, type SwarmInstance } from "../../lib/api/swarms";
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
 import { RememberAnswer } from "./RememberAnswer";
-import { ApiError } from "../../lib/api/request";
 import { TaskReviewBar, TaskSwarmRoster } from "./TaskSwarmPanel";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
@@ -518,15 +515,16 @@ export function ChannelTaskDrawer({
   const [boardStatuses, setBoardStatuses] = useState<BoardStatus[]>([]);
   const [fetchedSwarms, setFetchedSwarms] = useState<AgentSwarm[]>([]);
   const [members, setMembers] = useState<ChannelMember[]>([]);
-  const [swarm, setSwarm] = useState<TaskSwarmState | null>(null);
+  const [swarm, setSwarm] = useState<SwarmInstance | null>(null);
   const [swarmReloadTick, setSwarmReloadTick] = useState(0);
   const syncedTaskDetail = useSyncedTaskDetail(task?.id);
   const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
 
   const hasWorkingSwarmMember = Boolean(
-    swarm?.members?.some(
+    swarm?.peers?.some(
       (m) =>
         m.status === "working" ||
+        m.working ||
         (m.chat_id != null && Boolean(chatStatus[m.chat_id]?.generating || chatStatus[m.chat_id]?.working)),
     ),
   );
@@ -635,13 +633,6 @@ export function ChannelTaskDrawer({
       }
       const cacheKey = `${taskId}:${target.kind}:${target.id}`;
       if (!force && lastScrolledHashRef.current === cacheKey) return;
-      if (taskId && target.kind === "comment" && swarm?.messages?.some((m) => m.id === target.id)) {
-        lastScrolledHashRef.current = cacheKey;
-        navigateInternalPath(
-          "/agents/" + encodeURIComponent("swarm:task:" + taskId) + "#comment-" + encodeURIComponent(target.id),
-        );
-        return;
-      }
       if (scrollAndHighlightItem(target.id, target.kind, false)) {
         lastScrolledHashRef.current = cacheKey;
         if (target.kind === "comment" && taskId && task?.unread_mentions?.some((m) => m.comment_id === target.id)) {
@@ -659,7 +650,7 @@ export function ChannelTaskDrawer({
       window.removeEventListener("hashchange", onNav);
       window.removeEventListener("popstate", onNav);
     };
-  }, [taskId, task?.unread_mentions, commentsLoaded, comments, hashTarget, scrollAndHighlightItem, swarm?.messages]);
+  }, [taskId, task?.unread_mentions, commentsLoaded, comments, hashTarget, scrollAndHighlightItem]);
 
   const boardStatusScopeKey = taskBoardId
     ? `board:${taskBoardId}`
@@ -925,13 +916,7 @@ export function ChannelTaskDrawer({
         if (scroller) scroller.scrollTop = scroller.scrollHeight;
       });
       try {
-        const confirmed = await postTaskComment(
-          targetTaskId,
-          finalBody,
-          parentId,
-          savedReplyingTo?.decisionAssignmentId,
-        );
-        if (savedReplyingTo?.decisionAssignmentId) onDecisionDraftChange?.(false);
+        const confirmed = await postTaskComment(targetTaskId, finalBody, parentId);
         if (activeTaskIdRef.current !== targetTaskId) return;
         commentStableKeysRef.current.set(confirmed.id, tempId);
         setComments((prev) => {
@@ -946,13 +931,7 @@ export function ChannelTaskDrawer({
           setComments((prev) => prev.filter((c) => c.id !== tempId));
           failedReplyingToRef.current = savedReplyingTo;
         }
-        toast.error(
-          savedReplyingTo?.decisionAssignmentId && err instanceof ApiError && err.status === 409
-            ? "This question is no longer open. Your answer is still in the composer."
-            : err instanceof Error
-              ? err.message
-              : "Could not post comment.",
-        );
+        toast.error(err instanceof Error ? err.message : "Could not post comment.");
         throw err;
       }
     },
@@ -1168,16 +1147,16 @@ export function ChannelTaskDrawer({
       ((task.swarm_working ?? 0) > 0 || hasWorkingSwarmMember || (task.assignee_type === "swarm" && isAgentWorking)),
   );
   const swarmMentionCandidates = useMemo<ExtraMentionCandidate[]>(() => {
-    if (!swarm?.members?.length) return [];
-    return swarm.members
+    if (!swarm?.peers?.length) return [];
+    return swarm.peers
       .filter((m) => Boolean(m.handle?.trim()))
       .map((m) => ({
-        id: m.id,
+        id: m.id || m.handle,
         handle: m.handle,
         label: `@${m.handle}`,
         secondary: [m.profile_label].filter(Boolean).join(" · "),
       }));
-  }, [swarm?.members]);
+  }, [swarm?.peers]);
   const parentTask = useMemo(
     () => (task?.parent_task_id ? (tasks.find((t) => t.id === task.parent_task_id) ?? null) : null),
     [tasks, task?.parent_task_id],
@@ -1635,11 +1614,11 @@ export function ChannelTaskDrawer({
       {/* Swarm */}
       <span className="text-xs text-muted-foreground">Swarm</span>
       <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-sm">
-        {swarm && swarm.members.length > 0 ? (
+        {swarm && swarm.peers.length > 0 ? (
           (() => {
-            const count = swarm.members.length;
-            const workingCount = swarm.members.filter((m) => m.status === "working").length;
-            const activeCount = swarm.members.filter((m) => m.status === "working" || m.status === "idle").length;
+            const count = swarm.total_peers ?? swarm.peers.length;
+            const workingCount = swarm.peers.filter((m) => m.status === "working" || m.working).length;
+            const activeCount = swarm.peers.filter((m) => m.status === "working" || m.status === "idle").length;
             const dotClass = swarm.paused
               ? "bg-amber-500"
               : workingCount > 0
@@ -1745,11 +1724,10 @@ export function ChannelTaskDrawer({
 
   const swarmSection = task && (
     <>
-      {swarm && <TaskSharedWork swarm={swarm} />}
       <TaskReviewBar key={task.id} task={task} swarm={swarm} />
       <TaskSwarmRoster
-        openDecisions={task.open_decisions}
         taskId={task.id}
+        instanceId={task.swarm_instance_id ?? swarm?.id ?? null}
         swarm={swarm}
         swarmInstanceSlug={task.swarm_instance_slug ?? null}
         profiles={isSwarmAssignee ? templateMembers(swarms.find((s) => s.id === task.assignee_id)) : profiles}
@@ -1817,14 +1795,10 @@ export function ChannelTaskDrawer({
                 );
               }
               const runKind = classifyAgentRunEvent(item);
-              const matchedEventMember = swarm?.members.find(
+              const matchedEventMember = swarm?.peers.find(
                 (m) =>
                   (item.sender_handle && m.handle === item.sender_handle) ||
-                  (item.sender_member_id && m.id === item.sender_member_id) ||
-                  (!item.sender_handle &&
-                    !item.sender_member_id &&
-                    item.author_profile_id &&
-                    m.profile_id === item.author_profile_id),
+                  (!item.sender_handle && item.author_profile_id && m.profile_id === item.author_profile_id),
               );
               const linkedThreadId = itemThreadId ?? matchedEventMember?.chat_id ?? (runKind ? task.chat_id : null);
               const linkedSeq = itemThreadId ? itemMessageSeq : null;
@@ -1939,28 +1913,22 @@ export function ChannelTaskDrawer({
               );
             }
 
-            const matchedCommentMember = swarm?.members.find(
+            const matchedCommentMember = swarm?.peers.find(
               (m) =>
                 (item.sender_handle && m.handle === item.sender_handle) ||
-                (item.sender_member_id && m.id === item.sender_member_id) ||
-                (!item.sender_handle &&
-                  !item.sender_member_id &&
-                  item.author_profile_id &&
-                  m.profile_id === item.author_profile_id),
+                (!item.sender_handle && item.author_profile_id && m.profile_id === item.author_profile_id),
             );
             const commentLinkedThreadId =
               itemThreadId ?? matchedCommentMember?.chat_id ?? (item.author_profile_id ? task.chat_id : null);
-            const decision = task.open_decisions?.find((question) => question.comment_id === item.id);
             const isReply = Boolean(item.parent_comment_id);
             const parentComment = item.parent_comment_id
               ? (comments.find((c) => c.id === item.parent_comment_id) ?? null)
               : null;
             const answeredWorker =
-              item.author_user_id && parentComment?.sender_member_id && !parentComment.recipient_handle
-                ? swarm?.members.find((m) => m.id === parentComment.sender_member_id)
+              item.author_user_id && parentComment?.sender_handle
+                ? swarm?.peers.find((m) => m.handle === parentComment.sender_handle)
                 : null;
             const parentSnippet = parentComment ? parentComment.body.replace(/\s+/g, " ").trim().slice(0, 48) : "";
-            const isDM = Boolean(item.recipient_handle);
             const isHighlighted = highlightedCommentId === item.id;
             return (
               <article
@@ -2005,15 +1973,7 @@ export function ChannelTaskDrawer({
                         className="text-xs font-medium text-foreground/80"
                       />
                     )}{" "}
-                    <span>
-                      {isDM
-                        ? `DM → @${item.recipient_handle}`
-                        : isReply
-                          ? "replied to "
-                          : item.author_profile_id
-                            ? "posted"
-                            : "commented"}
-                    </span>
+                    <span>{isReply ? "replied to " : item.author_profile_id ? "posted" : "commented"}</span>
                     {isReply && item.parent_comment_id && (
                       <button
                         type="button"
@@ -2042,27 +2002,20 @@ export function ChannelTaskDrawer({
                         </a>
                       </span>
                     )}
-                    {!isDM && (
-                      <>
-                        <span className="text-muted-foreground/75">{" · "}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReplyingTo({ ...item, decisionAssignmentId: decision?.assignment_id });
-                            onDecisionDraftChange?.(Boolean(decision));
-                            requestAnimationFrame(() => commentComposerRef.current?.focus());
-                          }}
-                          className={
-                            decision
-                              ? "text-xs font-medium text-foreground underline decoration-foreground/25 underline-offset-[3px] hover:decoration-foreground/70"
-                              : "text-xs text-muted-foreground transition-colors hover:text-foreground"
-                          }
-                        >
-                          {decision ? "Answer question" : "Reply"}
-                        </button>
-                      </>
-                    )}
-                    {!isDM && answeredWorker && !item.id.startsWith("temp-") && (
+                    <>
+                      <span className="text-muted-foreground/75">{" · "}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplyingTo(item);
+                          requestAnimationFrame(() => commentComposerRef.current?.focus());
+                        }}
+                        className="text-xs text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        Reply
+                      </button>
+                    </>
+                    {answeredWorker && !item.id.startsWith("temp-") && (
                       <RememberAnswer worker={answeredWorker} answer={item.body} />
                     )}
                     {commentLinkedThreadId && (

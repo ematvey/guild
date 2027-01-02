@@ -9,8 +9,8 @@ export function activeSwarmRows(templates: AgentSwarm[], tasks: ChannelTask[]) {
         slug: instance.slug,
         detail: template.team_name + " · " + (instance.posts[0]?.body ?? template.label),
         working: instance.peers.filter((p) => p.working || p.status === "working").length,
-        total: instance.peers.length,
-        idle: instance.peers.some((p) => p.status === "failed") ? "Failed" : "Idle",
+        total: instance.total_peers ?? instance.peers.length,
+        idle: instance.paused ? "Paused" : instance.peers.some((p) => p.status === "failed") ? "Failed" : "Idle",
       })),
     ),
     ...tasks.flatMap((task) =>

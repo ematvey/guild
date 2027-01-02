@@ -158,11 +158,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/tasks/{task_id}/comments/{comment_id}/read", h.requireUser(http.HandlerFunc(h.handleReadTaskMention)))
 	mux.Handle("POST /api/v1/tasks/{task_id}/comments", h.requireUser(http.HandlerFunc(h.handlePostTaskComment)))
 	mux.Handle("GET /api/v1/tasks/{task_id}/swarm", h.requireUser(http.HandlerFunc(h.handleGetTaskSwarm)))
-	mux.Handle("POST /api/v1/tasks/{task_id}/swarm/steer", h.requireUser(http.HandlerFunc(h.handleSteerTaskSwarm)))
-	mux.Handle("POST /api/v1/tasks/{task_id}/swarm/members", h.requireUser(http.HandlerFunc(h.handleAddTaskSwarmMember)))
-	mux.Handle("PATCH /api/v1/tasks/{task_id}/swarm/members/{member_id}", h.requireUser(http.HandlerFunc(h.handleUpdateTaskSwarmMember)))
-	mux.Handle("POST /api/v1/tasks/{task_id}/swarm/pause", h.requireUser(http.HandlerFunc(h.handlePauseTaskSwarm)))
-	mux.Handle("POST /api/v1/tasks/{task_id}/swarm/resume", h.requireUser(http.HandlerFunc(h.handleResumeTaskSwarm)))
 	mux.Handle("POST /api/v1/tasks/{task_id}/review", h.requireUser(http.HandlerFunc(h.handleReviewTask)))
 }
 

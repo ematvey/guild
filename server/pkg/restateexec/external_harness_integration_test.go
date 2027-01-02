@@ -897,7 +897,7 @@ func TestInjectExternalHarnessGuardrail(t *testing.T) {
 	got := injectExternalHarnessGuardrail("Run benchmarks")
 	require.Contains(t, got, "Run benchmarks")
 	require.Contains(t, got, "Native harness subagents are disabled")
-	require.Contains(t, got, "task_swarm_spawn_worker")
+	require.Contains(t, got, "swarm_add_peer")
 
 	// Idempotent if already present.
 	require.Equal(t, got, injectExternalHarnessGuardrail(got))

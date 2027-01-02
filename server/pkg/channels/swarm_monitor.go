@@ -2,7 +2,6 @@ package channels
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -14,17 +13,15 @@ import (
 
 const (
 	// RunProbeStateAlive indicates the underlying process/run is confirmed alive.
-	// Guild NEVER kills or fails a member in this state, even if silent for hours.
+	// Guild NEVER kills or fails a peer in this state, even if silent for hours.
 	RunProbeStateAlive = "alive"
 	// RunProbeStateDead indicates the underlying process/run is confirmed dead or
 	// its host machine has been offline past the offline grace window.
 	RunProbeStateDead = "dead"
 	// RunProbeStateUnknown indicates transient uncertainty; Guild fails safe and
-	// leaves the member untouched.
+	// leaves the peer untouched.
 	RunProbeStateUnknown = "unknown"
 
-	// TaskAuditEventTypeSwarmProbeFailed is the metadata.event_type recorded when
-	// SwarmMonitor reaps a confirmed-dead working swarm member.
 	TaskAuditEventTypeSwarmProbeFailed = "swarm_member_probe_failed"
 
 	DefaultSwarmMonitorInterval      = 30 * time.Second
@@ -33,28 +30,27 @@ const (
 )
 
 // RunProbeResult is the outcome of a Guild-controlled liveness probe for one
-// working Task Swarm member.
+// working SwarmPeer.
 type RunProbeResult struct {
 	State    string // "alive" | "dead" | "unknown"
 	Reason   string
 	QuietFor time.Duration
 }
 
-// RunProbeSource checks whether a working Task Swarm member's underlying
-// execution is still alive.
+// RunProbeSource checks whether a working SwarmPeer's underlying execution is
+// still alive.
 type RunProbeSource interface {
-	ProbeRun(ctx context.Context, member TaskSwarmMember) RunProbeResult
+	ProbeRun(ctx context.Context, peer SwarmPeer, orgID string) RunProbeResult
 }
 
 // RunProbeFunc adapts a plain function to RunProbeSource.
-type RunProbeFunc func(ctx context.Context, member TaskSwarmMember) RunProbeResult
+type RunProbeFunc func(ctx context.Context, peer SwarmPeer, orgID string) RunProbeResult
 
-// ProbeRun invokes f.
-func (f RunProbeFunc) ProbeRun(ctx context.Context, member TaskSwarmMember) RunProbeResult {
+func (f RunProbeFunc) ProbeRun(ctx context.Context, peer SwarmPeer, orgID string) RunProbeResult {
 	if f == nil {
 		return RunProbeResult{State: RunProbeStateUnknown, Reason: "no probe configured"}
 	}
-	return f(ctx, member)
+	return f(ctx, peer, orgID)
 }
 
 // MachineTelemetryLookup is the minimal subset of machines.Store required by
@@ -63,9 +59,8 @@ type MachineTelemetryLookup interface {
 	GetMachineTelemetrySnapshot(ctx context.Context, orgID, machineID string) (*machines.MachineTelemetrySnapshot, error)
 }
 
-// MachineTelemetryRunProber checks Team Machine telemetry (ActiveRunDetails,
-// live online presence, and offlineGraceWindow) to determine whether an
-// external-harness swarm member's process is still alive.
+// MachineTelemetryRunProber checks Team Machine telemetry to determine whether
+// an external-harness swarm peer's process is still alive.
 type MachineTelemetryRunProber struct {
 	lookup             MachineTelemetryLookup
 	isOnline           func(machineID string) bool
@@ -74,8 +69,6 @@ type MachineTelemetryRunProber struct {
 	now                func() time.Time
 }
 
-// NewMachineTelemetryRunProber builds the default runner-telemetry prober with
-// a 90s startup grace window and a 3m machine-offline grace window.
 func NewMachineTelemetryRunProber(lookup MachineTelemetryLookup, isOnline func(machineID string) bool) *MachineTelemetryRunProber {
 	return &MachineTelemetryRunProber{
 		lookup:             lookup,
@@ -86,7 +79,6 @@ func NewMachineTelemetryRunProber(lookup MachineTelemetryLookup, isOnline func(m
 	}
 }
 
-// WithGraceWindow overrides the startup grace window used when checking fresh telemetry.
 func (p *MachineTelemetryRunProber) WithGraceWindow(d time.Duration) *MachineTelemetryRunProber {
 	if d > 0 {
 		p.graceWindow = d
@@ -94,8 +86,6 @@ func (p *MachineTelemetryRunProber) WithGraceWindow(d time.Duration) *MachineTel
 	return p
 }
 
-// WithOfflineGraceWindow overrides how long an assigned machine may remain offline
-// before its working swarm member is considered dead.
 func (p *MachineTelemetryRunProber) WithOfflineGraceWindow(d time.Duration) *MachineTelemetryRunProber {
 	if d > 0 {
 		p.offlineGraceWindow = d
@@ -103,7 +93,6 @@ func (p *MachineTelemetryRunProber) WithOfflineGraceWindow(d time.Duration) *Mac
 	return p
 }
 
-// WithClock overrides the time source (for deterministic unit tests).
 func (p *MachineTelemetryRunProber) WithClock(fn func() time.Time) *MachineTelemetryRunProber {
 	if fn != nil {
 		p.now = fn
@@ -111,19 +100,18 @@ func (p *MachineTelemetryRunProber) WithClock(fn func() time.Time) *MachineTelem
 	return p
 }
 
-// ProbeRun evaluates machine online state and ActiveRunDetails for member.
-func (p *MachineTelemetryRunProber) ProbeRun(ctx context.Context, member TaskSwarmMember) RunProbeResult {
+func (p *MachineTelemetryRunProber) ProbeRun(ctx context.Context, peer SwarmPeer, orgID string) RunProbeResult {
 	if p == nil || p.lookup == nil {
 		return RunProbeResult{State: RunProbeStateUnknown, Reason: "telemetry lookup unavailable"}
 	}
-	if strings.TrimSpace(member.Harness) == "" {
+	if strings.TrimSpace(peer.Harness) == "" {
 		return RunProbeResult{State: RunProbeStateUnknown, Reason: "hosted runtime"}
 	}
-	machineID := strings.TrimSpace(member.MachineID)
+	machineID := strings.TrimSpace(peer.MachineID)
 	if machineID == "" {
 		return RunProbeResult{State: RunProbeStateUnknown, Reason: "no assigned machine"}
 	}
-	snap, err := p.lookup.GetMachineTelemetrySnapshot(ctx, member.OrgID, machineID)
+	snap, err := p.lookup.GetMachineTelemetrySnapshot(ctx, orgID, machineID)
 	if err != nil || snap == nil {
 		return RunProbeResult{State: RunProbeStateUnknown, Reason: "machine telemetry unavailable"}
 	}
@@ -132,7 +120,7 @@ func (p *MachineTelemetryRunProber) ProbeRun(ctx context.Context, member TaskSwa
 	online := p.isOnline != nil && p.isOnline(machineID)
 
 	if online {
-		if probe, ok := findMatchingRunProbe(snap.Telemetry.ActiveRunDetails, member); ok {
+		if probe, ok := findMatchingRunProbe(snap.Telemetry.ActiveRunDetails, peer); ok {
 			if probe.Alive {
 				var quietFor time.Duration
 				if !probe.LastEventAt.IsZero() && now.After(probe.LastEventAt) {
@@ -151,7 +139,7 @@ func (p *MachineTelemetryRunProber) ProbeRun(ctx context.Context, member TaskSwa
 		}
 
 		telemetryAt := snapshotTelemetryTime(snap)
-		if !telemetryAt.IsZero() && telemetryAt.After(member.UpdatedAt.Add(p.graceWindow)) {
+		if !telemetryAt.IsZero() && telemetryAt.After(peer.UpdatedAt.Add(p.graceWindow)) {
 			return RunProbeResult{
 				State:  RunProbeStateDead,
 				Reason: "runner probe confirmed process exited",
@@ -179,16 +167,16 @@ func (p *MachineTelemetryRunProber) ProbeRun(ctx context.Context, member TaskSwa
 	}
 }
 
-func findMatchingRunProbe(probes []machines.ActiveRunProbe, member TaskSwarmMember) (machines.ActiveRunProbe, bool) {
+func findMatchingRunProbe(probes []machines.ActiveRunProbe, peer SwarmPeer) (machines.ActiveRunProbe, bool) {
 	chatID := ""
-	if member.ChatID != nil {
-		chatID = strings.TrimSpace(*member.ChatID)
+	if peer.ChatID != nil {
+		chatID = strings.TrimSpace(*peer.ChatID)
 	}
 	for _, pr := range probes {
 		if chatID != "" && (pr.ChatID == chatID || pr.RunID == chatID) {
 			return pr, true
 		}
-		if pr.RunID != "" && pr.RunID == member.ID {
+		if pr.RunID != "" && pr.RunID == peer.ID {
 			return pr, true
 		}
 	}
@@ -213,10 +201,9 @@ func snapshotTelemetryTime(snap *machines.MachineTelemetrySnapshot) time.Time {
 	return time.Time{}
 }
 
-// SwarmMonitor periodically probes working Task Swarm members using Guild-controlled
-// liveness probes instead of brittle TTL leases. Confirmed-alive runs are never
-// interrupted regardless of how long they stay quiet; confirmed-dead runs are
-// marked failed, audited on the task, and reported to the delegating member.
+// SwarmMonitor periodically reconciles working SwarmPeers across both direct
+// and task-assigned SwarmInstances after restarts and probes external-harness
+// liveness without imposing wall-clock deadlines.
 type SwarmMonitor struct {
 	store       *Store
 	probe       RunProbeSource
@@ -227,8 +214,6 @@ type SwarmMonitor struct {
 	now         func() time.Time
 }
 
-// NewSwarmMonitor creates a SwarmMonitor with default 30s sweep interval and
-// 90s startup grace window.
 func NewSwarmMonitor(store *Store, probe RunProbeSource, dispatcher SwarmDispatcher, logger *slog.Logger) *SwarmMonitor {
 	if logger == nil {
 		logger = slog.Default()
@@ -244,7 +229,6 @@ func NewSwarmMonitor(store *Store, probe RunProbeSource, dispatcher SwarmDispatc
 	}
 }
 
-// WithInterval overrides the periodic sweep interval.
 func (m *SwarmMonitor) WithInterval(d time.Duration) *SwarmMonitor {
 	if d > 0 {
 		m.interval = d
@@ -252,7 +236,6 @@ func (m *SwarmMonitor) WithInterval(d time.Duration) *SwarmMonitor {
 	return m
 }
 
-// WithGraceWindow overrides the startup grace window before a working member is probed.
 func (m *SwarmMonitor) WithGraceWindow(d time.Duration) *SwarmMonitor {
 	if d >= 0 {
 		m.graceWindow = d
@@ -260,7 +243,6 @@ func (m *SwarmMonitor) WithGraceWindow(d time.Duration) *SwarmMonitor {
 	return m
 }
 
-// WithClock overrides the time source (for deterministic tests).
 func (m *SwarmMonitor) WithClock(fn func() time.Time) *SwarmMonitor {
 	if fn != nil {
 		m.now = fn
@@ -268,37 +250,38 @@ func (m *SwarmMonitor) WithClock(fn func() time.Time) *SwarmMonitor {
 	return m
 }
 
-type workingSwarmCandidate struct {
-	member           TaskSwarmMember
+type workingPeerCandidate struct {
+	peer             SwarmPeer
+	orgID            string
+	taskID           string
+	assigned         bool
 	callerUserID     string
 	callerIsAdmin    bool
 	admissionPending bool
 }
 
-// SweepOnce probes all task_swarm_members in status = 'working' whose stable
-// turn-claim boundary (last_activity_at) is older than the startup grace window.
+// SweepOnce probes all working swarm_peers older than the startup grace window.
 func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	if m == nil || m.store == nil || m.store.pool == nil || m.probe == nil {
 		return 0, nil
 	}
 
-	if err := m.recoverResults(ctx); err != nil {
-		return 0, err
-	}
 	cutoff := m.now().UTC().Add(-m.graceWindow)
-	rows, err := m.store.pool.Query(ctx,
-		`SELECT `+taskSwarmMemberSelect+`,
-		        COALESCE(m.active_caller_user_id::text, ct.created_by_user_id::text, ''),
-		        CASE WHEN m.active_caller_user_id IS NOT NULL THEN m.active_caller_is_admin ELSE FALSE END,
-		        COALESCE(m.admission_pending, FALSE)
-		 FROM task_swarm_members m
-		 JOIN channel_tasks ct ON ct.id = m.task_id
-		 LEFT JOIN profiles p ON p.id = m.profile_id
-		 WHERE m.status = 'working'
-		   AND COALESCE(m.last_activity_at, m.updated_at) < $1
-		   AND ct.deleted_at IS NULL
-		   AND ct.swarm_paused = false
-		 ORDER BY COALESCE(m.last_activity_at, m.updated_at) ASC`,
+	rows, err := m.store.pool.Query(ctx, `
+		SELECT `+swarmPeerSelectCols+`,
+		       i.org_id::text,
+		       COALESCE(i.task_id::text, ''),
+		       i.assigned,
+		       COALESCE(p.active_caller_user_id::text, ''),
+		       COALESCE(p.active_caller_is_admin, false),
+		       COALESCE(p.admission_pending, false)
+		FROM swarm_peers p
+		JOIN swarm_instances i ON i.id = p.instance_id
+		LEFT JOIN profiles pr ON pr.id = p.profile_id
+		WHERE p.status = 'working'
+		  AND NOT i.paused AND i.ended_at IS NULL
+		  AND COALESCE(p.last_activity_at, p.updated_at) < $1
+		ORDER BY COALESCE(p.last_activity_at, p.updated_at) ASC`,
 		cutoff,
 	)
 	if err != nil {
@@ -306,40 +289,17 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	}
 	defer rows.Close()
 
-	var candidates []workingSwarmCandidate
+	var candidates []workingPeerCandidate
 	for rows.Next() {
-		var c workingSwarmCandidate
+		var c workingPeerCandidate
 		if err := rows.Scan(
-			&c.member.ID,
-			&c.member.OrgID,
-			&c.member.TaskID,
-			&c.member.ProfileID,
-			&c.member.ProfileSlug,
-			&c.member.ProfileLabel,
-			&c.member.Handle,
-			&c.member.Role,
-			&c.member.Status,
-			&c.member.ChatID,
-			&c.member.Brief,
-			&c.member.ModelOverride,
-			&c.member.ModelRoute,
-			&c.member.RuntimeKind,
-			&c.member.Harness,
-			&c.member.MachineID,
-			&c.member.TurnCount,
-			&c.member.TurnStartedAt,
-			&c.member.StatusReason,
-			&c.member.CurrentFocus,
-			&c.member.PendingWakeup,
-			&c.member.PendingWakeupNote,
-			&c.member.LastConsumedMessageAt,
-			&c.member.LastActivityAt,
-			&c.member.CreatedAt,
-			&c.member.UpdatedAt,
-			&c.member.DestinationMachine, &c.member.WorktreeBase, &c.member.SupervisorID, &c.member.DelegationID,
-			&c.callerUserID,
-			&c.callerIsAdmin,
-			&c.admissionPending,
+			&c.peer.ID, &c.peer.InstanceID, &c.peer.Handle, &c.peer.ProfileID,
+			&c.peer.ProfileSlug, &c.peer.ProfileLabel, &c.peer.Working, &c.peer.Status,
+			&c.peer.ChatID, &c.peer.Brief, &c.peer.ModelOverride, &c.peer.ModelRoute,
+			&c.peer.RuntimeKind, &c.peer.Harness, &c.peer.MachineID, &c.peer.TurnCount,
+			&c.peer.TurnStartedAt, &c.peer.LastActivityAt, &c.peer.StatusReason,
+			&c.peer.CurrentFocus, &c.peer.CreatedAt, &c.peer.UpdatedAt,
+			&c.orgID, &c.taskID, &c.assigned, &c.callerUserID, &c.callerIsAdmin, &c.admissionPending,
 		); err != nil {
 			return 0, err
 		}
@@ -350,200 +310,122 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 	}
 
 	for _, c := range candidates {
-		// Recover claims where guild-server restarted after ClaimSwarmMemberForTurn
-		// committed but before RunProfile durably admitted a turn_commands row.
 		if c.admissionPending && m.reconcileUnadmittedClaim(ctx, c) {
 			reaped++
 			continue
 		}
-
-		// Reconcile any working member whose Restate turn already reached a terminal
-		// state in PostgreSQL (e.g. if guild-server restarted while the turn was in
-		// flight and lost the in-memory goroutine awaiting CompleteSwarmMemberTurn).
 		if m.reconcileTerminalTurn(ctx, c) {
 			reaped++
 			continue
 		}
 
-		res := m.probe.ProbeRun(ctx, c.member)
+		res := m.probe.ProbeRun(ctx, c.peer, c.orgID)
 		switch res.State {
 		case RunProbeStateAlive:
-			// Confirmed alive: NEVER kill, NEVER fail — even if silent for hours.
 			continue
 
 		case RunProbeStateDead:
-			updated, uerr := m.store.MarkSwarmMemberFailedIfWorking(ctx, c.member.OrgID, c.member.TaskID, c.member.ID, c.member.TurnCount)
+			reason := strings.TrimSpace(res.Reason)
+			if reason == "" {
+				reason = "liveness probe reported dead"
+			}
+			updated, uerr := m.store.MarkSwarmPeerFailedIfWorking(ctx, c.orgID, c.peer.InstanceID, c.peer.ID, c.peer.TurnCount, reason)
 			if uerr != nil {
-				m.logger.Warn("swarm monitor: mark member failed error", "task_id", c.member.TaskID, "handle", c.member.Handle, "err", uerr)
+				m.logger.Warn("swarm monitor: mark peer failed error", "instance_id", c.peer.InstanceID, "handle", c.peer.Handle, "err", uerr)
 				continue
 			}
 			if !updated {
 				continue
 			}
 			reaped++
-
-			reason := strings.TrimSpace(res.Reason)
-			if reason == "" {
-				reason = "liveness probe reported dead"
+			if c.assigned && crypto.IsUUID(c.taskID) {
+				body := fmt.Sprintf("marked @%s as failed (%s)", c.peer.Handle, reason)
+				m.store.RecordTaskEventWithMetadata(ctx, c.orgID, c.taskID, nil, &c.peer.ProfileID, c.peer.Handle, body, map[string]any{
+					"event_type": TaskAuditEventTypeSwarmProbeFailed,
+					"handle":     c.peer.Handle,
+					"peer_id":    c.peer.ID,
+					"reason":     reason,
+				})
 			}
-			body := fmt.Sprintf("marked @%s as failed (%s)", c.member.Handle, reason)
-			m.store.RecordTaskEventWithMetadata(ctx, c.member.OrgID, c.member.TaskID, nil, &c.member.ProfileID, c.member.Handle, body, map[string]any{
-				"event_type": TaskAuditEventTypeSwarmProbeFailed,
-				"handle":     c.member.Handle,
-				"member_id":  c.member.ID,
-				"reason":     reason,
-			})
-
-			m.logger.Info("swarm monitor: reaped dead swarm member",
-				"task_id", c.member.TaskID,
-				"member_id", c.member.ID,
-				"handle", c.member.Handle,
-				"role", c.member.Role,
+			m.logger.Info("swarm monitor: reaped dead swarm peer",
+				"instance_id", c.peer.InstanceID,
+				"peer_id", c.peer.ID,
+				"handle", c.peer.Handle,
 				"reason", reason,
 			)
 
-			if c.member.SupervisorID != "" && m.dispatcher != nil {
-				parent, lerr := m.store.LookupSwarmMemberByID(ctx, c.member.OrgID, c.member.TaskID, c.member.SupervisorID)
-				if lerr == nil && parent != nil && parent.ID != c.member.ID &&
-					parent.Status != SwarmStatusPaused && parent.Status != SwarmStatusDone {
-					trigger := fmt.Sprintf("Worker @%s failed liveness probe (%s). Decide whether to retry, reassign, or continue without it.", c.member.Handle, reason)
-					ev := SwarmDispatchEvent{
-						OrgID:          c.member.OrgID,
-						TaskID:         c.member.TaskID,
-						MemberID:       parent.ID,
-						CallerUserID:   c.callerUserID,
-						CallerIsAdmin:  c.callerIsAdmin,
-						TriggerSummary: trigger,
-						PostFinalText:  false,
-					}
-					go m.dispatcher.DispatchSwarmMember(context.Background(), ev)
-				}
-			}
-
 		default:
-			// RunProbeStateUnknown or unrecognized state: fail-safe, leave untouched.
 			continue
 		}
 	}
 	return reaped, nil
 }
 
-// reconcileUnadmittedClaim recovers a working swarm member whose claim
-// committed before a server restart prevented RunProfile from durably admitting
-// a turn_commands row. If a matching turn_commands row actually exists (crash
-// between Submit and clearing admission_pending), it clears admission_pending
-// and lets normal terminal-turn reconciliation / probing handle it.
-func (m *SwarmMonitor) reconcileUnadmittedClaim(ctx context.Context, c workingSwarmCandidate) bool {
-	if m == nil || m.store == nil || m.store.pool == nil || !c.admissionPending {
+func (m *SwarmMonitor) reconcileUnadmittedClaim(ctx context.Context, c workingPeerCandidate) bool {
+	if !c.admissionPending {
 		return false
 	}
-	// Check whether a turn was durably admitted specifically for this claim
-	// (matching exact task_id + swarm_member_id + swarm_turn_count) rather than
-	// relying on timestamp proximity, which could mistake a recently completed
-	// previous turn for the current claim.
 	var admitted bool
-	_ = m.store.pool.QueryRow(ctx,
-		`SELECT EXISTS (
+	_ = m.store.pool.QueryRow(ctx, `
+		SELECT EXISTS (
 			SELECT 1 FROM turn_commands
 			WHERE org_id = $1::uuid
-			  AND request->'metadata'->>'task_id' = $2::text
-			  AND request->'metadata'->>'swarm_member_id' = $3::text
+			  AND request->'metadata'->>'swarm_instance_id' = $2::text
+			  AND request->'metadata'->>'swarm_peer_id' = $3::text
 			  AND request->'metadata'->>'swarm_turn_count' = $4::text
 		)`,
-		c.member.OrgID, c.member.TaskID, c.member.ID, fmt.Sprintf("%d", c.member.TurnCount),
+		c.orgID, c.peer.InstanceID, c.peer.ID, fmt.Sprintf("%d", c.peer.TurnCount),
 	).Scan(&admitted)
 	if admitted {
-		_, _ = m.store.pool.Exec(ctx,
-			`UPDATE task_swarm_members SET admission_pending = FALSE WHERE id = $1::uuid AND org_id = $2::uuid`,
-			c.member.ID, c.member.OrgID,
-		)
+		_, _ = m.store.pool.Exec(ctx, `UPDATE swarm_peers SET admission_pending = FALSE WHERE id = $1::uuid`, c.peer.ID)
 		return false
 	}
 
-	chatID := ""
-	if c.member.ChatID != nil {
-		chatID = strings.TrimSpace(*c.member.ChatID)
-	}
-	updatedMember, hadPendingWakeup, pendingNote, pendingCallerUserID, pendingCallerIsAdmin, cerr := m.store.CompleteSwarmMemberTurnWithCaller(
-		ctx, c.member.OrgID, c.member.TaskID, c.member.ID, SwarmStatusIdle, chatID, c.member.TurnCount,
+	tag, err := m.store.pool.Exec(ctx, `
+		UPDATE swarm_peers
+		SET status = 'idle',
+		    running = false,
+		    turn_started_at = NULL,
+		    admission_pending = false,
+		    pending_by = COALESCE(pending_by, NULLIF($3,'')::uuid),
+		    pending_is_admin = CASE WHEN pending_by IS NULL THEN $4 ELSE pending_is_admin END,
+		    updated_at = now()
+		WHERE id = $1::uuid AND status = 'working' AND turn_count = $2`,
+		c.peer.ID, c.peer.TurnCount, c.callerUserID, c.callerIsAdmin,
 	)
-	if cerr != nil {
+	if err != nil || tag.RowsAffected() != 1 {
 		return false
 	}
-	m.logger.Info("swarm monitor: recovered unadmitted swarm claim after restart",
-		"task_id", c.member.TaskID,
-		"member_id", c.member.ID,
-		"handle", c.member.Handle,
-		"member_status", updatedMember.Status,
-	)
-	if updatedMember.Status == SwarmStatusIdle && m.dispatcher != nil {
-		note := strings.TrimSpace(pendingNote)
-		if note == "" {
-			if hadPendingWakeup {
-				note = "New swarm updates arrived while your previous turn was restarting. Review the latest task and swarm messages and continue."
-			} else {
-				note = "Retrying swarm turn after server restart before turn admission."
-			}
-		}
-		wakeupCallerUserID := c.callerUserID
-		wakeupCallerIsAdmin := c.callerIsAdmin
-		if crypto.IsUUID(pendingCallerUserID) {
-			wakeupCallerUserID = pendingCallerUserID
-			wakeupCallerIsAdmin = pendingCallerIsAdmin
-		}
-		go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-			OrgID:          c.member.OrgID,
-			TaskID:         c.member.TaskID,
-			MemberID:       c.member.ID,
-			CallerUserID:   wakeupCallerUserID,
-			CallerIsAdmin:  wakeupCallerIsAdmin,
-			TriggerSummary: note,
-			PostFinalText:  false,
-		})
+	_ = notifySwarmInstanceChanged(ctx, m.store.pool, c.orgID, c.peer.InstanceID)
+	if m.dispatcher != nil {
+		go m.dispatcher.RunPendingPeers(c.orgID, c.peer.InstanceID)
 	}
 	return true
 }
 
-// reconcileTerminalTurn checks whether a working swarm member's bound chat
-// already settled its latest turn_commands row in PostgreSQL (e.g. after a
-// guild-server restart dropped the in-memory goroutine awaiting RunProfile)
-// and completes the roster turn durably, dispatching any pending wakeup.
-func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarmCandidate) bool {
-	if m == nil || m.store == nil || m.store.pool == nil || c.member.ChatID == nil {
+func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingPeerCandidate) bool {
+	if c.peer.ChatID == nil || !crypto.IsUUID(*c.peer.ChatID) {
 		return false
 	}
-	chatID := strings.TrimSpace(*c.member.ChatID)
-	if !crypto.IsUUID(chatID) {
-		return false
-	}
-	var turnID, status string
+	chatID := strings.TrimSpace(*c.peer.ChatID)
+	var status string
 	var finishedAt *time.Time
-	err := m.store.pool.QueryRow(ctx,
-		`SELECT id::text, COALESCE(status, ''), finished_at
-		 FROM turn_commands
-		 WHERE org_id = $1::uuid AND chat_id = $2::uuid
-		   AND (
-		     (request->'metadata'->>'task_id' = $3 AND (
-		       COALESCE(request->'metadata'->>'swarm_member_id', '') = ''
-		       OR request->'metadata'->>'swarm_member_id' = $4
-		     ))
-		     OR COALESCE(request->'metadata'->>'task_id', '') = ''
-		   )
-		 ORDER BY position DESC
-		 LIMIT 1`,
-		c.member.OrgID, chatID, c.member.TaskID, c.member.ID,
-	).Scan(&turnID, &status, &finishedAt)
+	err := m.store.pool.QueryRow(ctx, `
+		SELECT COALESCE(status, ''), finished_at
+		FROM turn_commands
+		WHERE org_id = $1::uuid AND chat_id = $2::uuid
+		  AND (
+		    request->'metadata'->>'swarm_instance_id' = $3::text
+		    OR COALESCE(request->'metadata'->>'swarm_instance_id', '') = ''
+		  )
+		ORDER BY position DESC
+		LIMIT 1`,
+		c.orgID, chatID, c.peer.InstanceID,
+	).Scan(&status, &finishedAt)
 	if err != nil || finishedAt == nil {
 		return false
 	}
-	// Require the turn to have finished at or after the member's stable
-	// turn-claim boundary (last_activity_at, which is untouched by pending_wakeup
-	// or chat_id updates) and allow a short 10s settle grace so an active
-	// in-process goroutine wins first.
-	claimBoundary := c.member.LastActivityAt
-	if claimBoundary.IsZero() {
-		claimBoundary = c.member.CreatedAt
-	}
+	claimBoundary := peerRecencyTime(c.peer)
 	now := m.now().UTC()
 	if finishedAt.Before(claimBoundary) || now.Sub(*finishedAt) < 10*time.Second {
 		return false
@@ -555,168 +437,38 @@ func (m *SwarmMonitor) reconcileTerminalTurn(ctx context.Context, c workingSwarm
 		return false
 	}
 
-	// Match task_swarm_dispatch.go: any non-completed terminal turn (failed or
-	// cancelled) settles as SwarmStatusFailed (while CompleteSwarmMemberTurn
-	// still preserves paused/done) so the settle_worker_assignment trigger
-	// settles open delegations instead of leaving them stranded on an idle worker.
-	targetStatus := SwarmStatusIdle
+	nextStatus := SwarmStatusIdle
+	lastFailed := false
+	statusReason := ""
 	if normalizedStatus != "completed" {
-		targetStatus = SwarmStatusFailed
+		nextStatus = SwarmStatusFailed
+		lastFailed = true
+		statusReason = "Turn did not complete"
 	}
 
-	// Recover final-reply JSON assignment submissions for tool-less workers whose
-	// turn finished durably before guild-server restarted.
-	var resultParent string
-	var rejection error
-	if targetStatus == SwarmStatusIdle && c.member.DelegationID != "" && crypto.IsUUID(turnID) {
-		if finalReply := m.loadTurnFinalAssistantText(ctx, chatID, turnID); finalReply != "" {
-			var envelope struct {
-				ID     string          `json:"assignment_id"`
-				Result json.RawMessage `json:"result"`
-			}
-			if json.Unmarshal([]byte(finalReply), &envelope) == nil && envelope.ID == c.member.DelegationID && envelope.Result != nil {
-				var value any
-				if rejection = json.Unmarshal(envelope.Result, &value); rejection == nil {
-					resultParent, rejection = m.store.submitDelegation(ctx, c.member.OrgID, c.member.TaskID, c.member.ID, c.member.DelegationID, value, &c.member.TurnCount)
-				}
-			}
-		}
-	}
-
-	updatedMember, hadPendingWakeup, pendingNote, pendingCallerUserID, pendingCallerIsAdmin, cerr := m.store.CompleteSwarmMemberTurnWithCaller(
-		ctx, c.member.OrgID, c.member.TaskID, c.member.ID, targetStatus, chatID, c.member.TurnCount,
+	tag, uerr := m.store.pool.Exec(ctx, `
+		UPDATE swarm_peers
+		SET status = $3,
+		    running = false,
+		    last_failed = $4,
+		    status_reason = $5,
+		    turn_started_at = NULL,
+		    admission_pending = false,
+		    last_activity_at = now(),
+		    updated_at = now()
+		WHERE id = $1::uuid AND status = 'working' AND turn_count = $2`,
+		c.peer.ID, c.peer.TurnCount, nextStatus, lastFailed, statusReason,
 	)
-	if cerr != nil {
+	if uerr != nil || tag.RowsAffected() != 1 {
 		return false
 	}
-
-	m.logger.Info("swarm monitor: reconciled settled turn after restart",
-		"task_id", c.member.TaskID,
-		"member_id", c.member.ID,
-		"handle", c.member.Handle,
-		"turn_status", status,
-		"member_status", updatedMember.Status,
-		"pending_wakeup", hadPendingWakeup,
-	)
-
-	if resultParent != "" && rejection == nil && m.dispatcher != nil {
-		go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-			OrgID:          c.member.OrgID,
-			TaskID:         c.member.TaskID,
-			MemberID:       resultParent,
-			CallerUserID:   c.callerUserID,
-			CallerIsAdmin:  true,
-			TriggerSummary: "Read and acknowledge the submitted result for " + c.member.DelegationID + " using task_swarm_assignment.",
-		})
-		return true
-	}
-	if rejection != nil && updatedMember.Status == SwarmStatusIdle {
-		hadPendingWakeup = true
-		pendingNote = strings.TrimSpace(pendingNote + "\nAssignment submission rejected: " + rejection.Error())
-	}
-
-	if hadPendingWakeup && updatedMember.Status == SwarmStatusIdle && m.dispatcher != nil {
-		note := strings.TrimSpace(pendingNote)
-		if note == "" {
-			note = "New swarm updates arrived while your previous turn was running. Review the latest task and swarm messages and continue."
-		}
-		wakeupCallerUserID := c.callerUserID
-		wakeupCallerIsAdmin := c.callerIsAdmin
-		if crypto.IsUUID(pendingCallerUserID) {
-			wakeupCallerUserID = pendingCallerUserID
-			wakeupCallerIsAdmin = pendingCallerIsAdmin
-		}
-		go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-			OrgID:          c.member.OrgID,
-			TaskID:         c.member.TaskID,
-			MemberID:       c.member.ID,
-			CallerUserID:   wakeupCallerUserID,
-			CallerIsAdmin:  wakeupCallerIsAdmin,
-			TriggerSummary: note,
-			PostFinalText:  false,
-		})
-	} else if c.member.SupervisorID != "" && c.member.DelegationID == "" && m.dispatcher != nil {
-		parent, lerr := m.store.LookupSwarmMemberByID(ctx, c.member.OrgID, c.member.TaskID, c.member.SupervisorID)
-		if lerr == nil && parent != nil && parent.ID != c.member.ID &&
-			parent.Status != SwarmStatusPaused && parent.Status != SwarmStatusDone {
-			trigger := fmt.Sprintf("Worker @%s completed its turn (%s). Review its findings on the swarm conversation and continue.", c.member.Handle, status)
-			go m.dispatcher.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-				OrgID:          c.member.OrgID,
-				TaskID:         c.member.TaskID,
-				MemberID:       parent.ID,
-				CallerUserID:   c.callerUserID,
-				CallerIsAdmin:  c.callerIsAdmin,
-				TriggerSummary: trigger,
-				PostFinalText:  false,
-			})
-		}
+	_ = notifySwarmInstanceChanged(ctx, m.store.pool, c.orgID, c.peer.InstanceID)
+	if nextStatus == SwarmStatusIdle && m.dispatcher != nil {
+		go m.dispatcher.RunPendingPeers(c.orgID, c.peer.InstanceID)
 	}
 	return true
 }
 
-// loadTurnFinalAssistantText reads the persisted final assistant reply text for
-// turnID in chatID from thread_events (scoped via turn_commands's persisted
-// restate_start_seq / restate_end_seq bounds) so restart reconciliation can
-// recover JSON assignment submissions from tool-less workers.
-func (m *SwarmMonitor) loadTurnFinalAssistantText(ctx context.Context, chatID, turnID string) string {
-	if m == nil || m.store == nil || m.store.pool == nil || !crypto.IsUUID(chatID) || !crypto.IsUUID(turnID) {
-		return ""
-	}
-	var startSeq, endSeq int64 = -1, -1
-	_ = m.store.pool.QueryRow(ctx,
-		`SELECT COALESCE((payload->>'restate_start_seq')::bigint, -1),
-		        COALESCE((payload->>'restate_end_seq')::bigint, -1)
-		 FROM turn_commands
-		 WHERE id = $1::uuid AND chat_id = $2::uuid`,
-		turnID, chatID,
-	).Scan(&startSeq, &endSeq)
-
-	var raw []byte
-	err := m.store.pool.QueryRow(ctx,
-		`SELECT payload
-		 FROM thread_events
-		 WHERE chat_id = $1::uuid
-		   AND type = 'assistant_message'
-		   AND (
-		     payload->>'run_id' = $2::text
-		     OR ($3::bigint >= 0 AND seq > $3::bigint AND ($4::bigint < 0 OR seq <= $4::bigint))
-		   )
-		 ORDER BY seq DESC
-		 LIMIT 1`,
-		chatID, turnID, startSeq, endSeq,
-	).Scan(&raw)
-	if err != nil || len(raw) == 0 {
-		return ""
-	}
-	var payload struct {
-		Text    string `json:"text"`
-		Content string `json:"content"`
-		Blocks  []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"blocks"`
-	}
-	if json.Unmarshal(raw, &payload) != nil {
-		return ""
-	}
-	if len(payload.Blocks) > 0 {
-		var parts []string
-		for _, b := range payload.Blocks {
-			if (b.Type == "" || b.Type == "text") && strings.TrimSpace(b.Text) != "" {
-				parts = append(parts, b.Text)
-			}
-		}
-		if len(parts) > 0 {
-			return strings.TrimSpace(strings.Join(parts, "\n"))
-		}
-	}
-	if s := strings.TrimSpace(payload.Text); s != "" {
-		return s
-	}
-	return strings.TrimSpace(payload.Content)
-}
-
-// Run executes SweepOnce on a ticker until ctx is cancelled.
 func (m *SwarmMonitor) Run(ctx context.Context) {
 	if m == nil {
 		return
@@ -735,7 +487,7 @@ func (m *SwarmMonitor) Run(ctx context.Context) {
 			if reaped, err := m.SweepOnce(ctx); err != nil && ctx.Err() == nil {
 				m.logger.Warn("swarm monitor sweep failed", "err", err)
 			} else if reaped > 0 {
-				m.logger.Info("swarm monitor sweep reaped dead members", "reaped", reaped)
+				m.logger.Info("swarm monitor sweep reconciled peers", "reaped", reaped)
 			}
 		}
 	}

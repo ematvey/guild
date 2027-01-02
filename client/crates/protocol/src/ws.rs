@@ -205,6 +205,12 @@ pub struct ChannelTask {
         skip_serializing_if = "Option::is_none"
     )]
     pub source_channel_id: Option<Option<Uuid>>,
+    #[serde(
+        default,
+        deserialize_with = "present_task_link",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub swarm_instance_id: Option<Option<Uuid>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_instance_slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

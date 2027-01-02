@@ -125,3 +125,23 @@ it("renders current state posture, focus, halt reasons, and middle-dropped messa
   expect(html.indexOf("@lead-1")).toBeLessThan(html.indexOf("@dba-1"));
   expect(html.indexOf("@dba-1")).toBeLessThan(html.indexOf("@verifier-1"));
 });
+
+it("collapses older dormant peers behind an on-demand Show all button", () => {
+  const html = renderToStaticMarkup(
+    <SwarmRunView
+      view="activity"
+      route="activity"
+      peers={[{ handle: "lead-1", working: true, status: "working", turn_count: 2 }]}
+      dormantCount={4}
+      onToggleShowDormant={() => {}}
+      posts={[]}
+      display={(h) => h}
+      members={[]}
+      composerHeight={80}
+      mention={() => {}}
+      change={() => {}}
+      onTask={() => {}}
+    />,
+  );
+  expect(html).toContain("+ 4 dormant · Show all");
+});

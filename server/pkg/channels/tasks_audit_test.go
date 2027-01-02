@@ -246,19 +246,6 @@ func TestTaskCreationAndEditAuditLogIntegration(t *testing.T) {
 		t.Fatalf("ev3 changed_fields = %#v, want [title description]", got)
 	}
 
-	// Verify ListSwarmMessagesInternal (used by MCP task_swarm_read) also returns these events with metadata.
-	swarmMsgs, err := store.ListSwarmMessagesInternal(ctx, orgID, task.ID, "", "", true, 30)
-	if err != nil {
-		t.Fatalf("ListSwarmMessagesInternal: %v", err)
-	}
-	if len(swarmMsgs) != 4 {
-		t.Fatalf("expected 4 swarm messages, got %d", len(swarmMsgs))
-	}
-	if swarmMsgs[0].Metadata["event_type"] != channels.TaskAuditEventTypeCreated ||
-		swarmMsgs[3].Metadata["event_type"] != channels.TaskAuditEventTypeUpdated {
-		t.Fatalf("swarm messages missing audit metadata: first=%+v last=%+v", swarmMsgs[0].Metadata, swarmMsgs[3].Metadata)
-	}
-
 	// 6. Agent creates task -> task_created audit event records agent identity.
 	agentTask, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
 		Title:             "Agent-created follow-up",

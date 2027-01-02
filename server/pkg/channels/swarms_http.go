@@ -1,25 +1,335 @@
 package channels
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"guild.dev/server/pkg/crypto"
 )
 
-// RegisterSwarmRoutes attaches top-level /api/v1/swarms CRUD endpoints.
+// RegisterSwarmRoutes attaches top-level /api/v1/swarms and unified
+// /api/v1/swarm-instances endpoints.
 func (h *Handler) RegisterSwarmRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /api/v1/swarm-instances/{instanceID}", h.requireUser(http.HandlerFunc(h.handleGetSwarmInstance)))
 	mux.Handle("GET /api/v1/swarm-instances/{instanceID}/file", h.requireUser(http.HandlerFunc(h.readSwarmFile)))
-	mux.Handle("POST /api/v1/swarms/{swarmID}/start", h.requireUser(http.HandlerFunc(h.startDirect)))
-	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/messages", h.requireUser(http.HandlerFunc(h.messageDirect)))
-	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/end", h.requireUser(http.HandlerFunc(h.endDirect)))
+	mux.Handle("POST /api/v1/swarms/{swarmID}/start", h.requireUser(http.HandlerFunc(h.handleStartDirectSwarm)))
+	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/messages", h.requireUser(http.HandlerFunc(h.handlePostSwarmInstanceMessage)))
+	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/peers", h.requireUser(http.HandlerFunc(h.handleAddSwarmInstancePeer)))
+	mux.Handle("PATCH /api/v1/swarm-instances/{instanceID}/peers/{peerID}", h.requireUser(http.HandlerFunc(h.handleUpdateSwarmInstancePeer)))
+	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/pause", h.requireUser(http.HandlerFunc(h.handlePauseSwarmInstance)))
+	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/resume", h.requireUser(http.HandlerFunc(h.handleResumeSwarmInstance)))
+	mux.Handle("POST /api/v1/swarm-instances/{instanceID}/end", h.requireUser(http.HandlerFunc(h.handleEndDirectSwarm)))
+
 	mux.Handle("GET /api/v1/swarms", h.requireUser(http.HandlerFunc(h.handleListSwarms)))
 	mux.Handle("POST /api/v1/swarms", h.requireUser(http.HandlerFunc(h.handleCreateSwarm)))
 	mux.Handle("GET /api/v1/swarms/{swarmID}", h.requireUser(http.HandlerFunc(h.handleGetSwarm)))
 	mux.Handle("PATCH /api/v1/swarms/{swarmID}", h.requireUser(http.HandlerFunc(h.handleUpdateSwarm)))
 	mux.Handle("DELETE /api/v1/swarms/{swarmID}", h.requireUser(http.HandlerFunc(h.handleDeleteSwarm)))
+}
+
+func parseSwarmPeerQuery(r *http.Request) SwarmPeerQuery {
+	q := r.URL.Query()
+	var pq SwarmPeerQuery
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			pq.Limit = n
+		}
+	}
+	pq.IncludeDormant = parseQueryBool(q.Get("include_dormant"))
+	return pq
+}
+
+func (h *Handler) handleGetSwarmInstance(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	instanceID := r.PathValue("instanceID")
+	inst, err := h.store.GetSwarmInstance(r.Context(), c.OrgID, c.UserID, c.IsAdmin, instanceID, parseSwarmPeerQuery(r))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if r.URL.Query().Get("usage") == "1" {
+		usage, uerr := h.store.GetSwarmInstanceUsage(r.Context(), c.OrgID, instanceID)
+		if uerr != nil {
+			writeError(w, uerr)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			*SwarmInstance
+			Usage json.RawMessage `json:"usage"`
+		}{inst, usage})
+		return
+	}
+	writeJSON(w, http.StatusOK, inst)
+}
+
+func (h *Handler) handleGetTaskSwarm(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	taskID := r.PathValue("task_id")
+	if !crypto.IsUUID(taskID) {
+		writeError(w, errBadRequest("invalid task id"))
+		return
+	}
+	inst, err := h.store.GetTaskSwarmInstance(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, parseSwarmPeerQuery(r))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if inst == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"task_id": taskID, "peers": []SwarmPeer{}, "posts": []SwarmPost{}, "total_peers": 0, "dormant_count": 0})
+		return
+	}
+	if r.URL.Query().Get("usage") == "1" {
+		usage, uerr := h.store.GetSwarmInstanceUsage(r.Context(), c.OrgID, inst.ID)
+		if uerr != nil {
+			writeError(w, uerr)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			*SwarmInstance
+			Usage json.RawMessage `json:"usage"`
+		}{inst, usage})
+		return
+	}
+	writeJSON(w, http.StatusOK, inst)
+}
+
+func (h *Handler) handleStartDirectSwarm(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		return
+	}
+	if h.swarmDispatcher == nil {
+		writeError(w, errBadRequest("Swarm execution unavailable."))
+		return
+	}
+	var in struct {
+		Body   string `json:"body"`
+		TaskID string `json:"task_id"`
+	}
+	if decodeJSON(r, &in) != nil || strings.TrimSpace(in.Body) == "" {
+		writeError(w, errBadRequest("Enter a message."))
+		return
+	}
+	id, err := h.store.StartDirectSwarm(r.Context(), c.OrgID, c.UserID, c.IsAdmin, r.PathValue("swarmID"), in.Body, in.TaskID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	go h.swarmDispatcher.RunPendingPeers(c.OrgID, id)
+	writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
+}
+
+func (h *Handler) handlePostSwarmInstanceMessage(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		return
+	}
+	if h.swarmDispatcher == nil {
+		writeError(w, errBadRequest("Swarm execution unavailable."))
+		return
+	}
+	var in struct {
+		Body      string `json:"body"`
+		TaskID    string `json:"task_id"`
+		ProfileID string `json:"add_profile_id"`
+	}
+	if decodeJSON(r, &in) != nil || strings.TrimSpace(in.Body) == "" {
+		writeError(w, errBadRequest("Enter a message."))
+		return
+	}
+	instanceID := r.PathValue("instanceID")
+	post, err := h.store.PostHumanSwarmMessage(r.Context(), c.OrgID, c.UserID, c.IsAdmin, instanceID, in.Body, in.TaskID, in.ProfileID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	go func() {
+		h.swarmDispatcher.DeliverLivePeerPost(context.Background(), c.OrgID, instanceID, post)
+		h.swarmDispatcher.RunPendingPeers(c.OrgID, instanceID)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"id": instanceID, "post": post})
+}
+
+func (h *Handler) handleAddSwarmInstancePeer(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	instanceID := r.PathValue("instanceID")
+	if _, err := h.store.CheckSwarmInstanceAccess(r.Context(), c.OrgID, c.UserID, c.IsAdmin, instanceID, true); err != nil {
+		writeError(w, err)
+		return
+	}
+	var body struct {
+		AddSwarmPeerInput
+		Start *bool `json:"start,omitempty"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.store.CanUserAccessProfile(r.Context(), c.OrgID, c.UserID, c.IsAdmin, body.ProfileID, body.ProfileSlug); err != nil {
+		writeError(w, err)
+		return
+	}
+	shouldStart := strings.TrimSpace(body.Brief) != ""
+	if body.Start != nil {
+		shouldStart = *body.Start
+	}
+	body.CallerUserID = c.UserID
+	body.CallerIsAdmin = c.IsAdmin
+	body.AddSwarmPeerInput.Start = shouldStart
+
+	peer, err := h.store.AddSwarmPeer(r.Context(), c.OrgID, instanceID, body.AddSwarmPeerInput)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if shouldStart && h.swarmDispatcher != nil {
+		go h.swarmDispatcher.RunPendingPeers(c.OrgID, instanceID)
+	}
+	writeJSON(w, http.StatusCreated, peer)
+}
+
+func (h *Handler) handleUpdateSwarmInstancePeer(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	instanceID := r.PathValue("instanceID")
+	peerID := r.PathValue("peerID")
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	updated, shouldDispatch, err := h.store.SetSwarmPeerStatus(r.Context(), c.OrgID, c.UserID, c.IsAdmin, instanceID, peerID, strings.TrimSpace(body.Status))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if shouldDispatch && h.swarmDispatcher != nil {
+		go h.swarmDispatcher.RunPendingPeers(c.OrgID, instanceID)
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *Handler) handlePauseSwarmInstance(w http.ResponseWriter, r *http.Request) {
+	h.setSwarmInstancePaused(w, r, true)
+}
+
+func (h *Handler) handleResumeSwarmInstance(w http.ResponseWriter, r *http.Request) {
+	h.setSwarmInstancePaused(w, r, false)
+}
+
+func (h *Handler) setSwarmInstancePaused(w http.ResponseWriter, r *http.Request, paused bool) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	instanceID := r.PathValue("instanceID")
+	inst, shouldDispatch, err := h.store.SetSwarmInstancePaused(r.Context(), c.OrgID, c.UserID, c.IsAdmin, instanceID, paused)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !paused && shouldDispatch && h.swarmDispatcher != nil {
+		go h.swarmDispatcher.RunPendingPeers(c.OrgID, instanceID)
+	}
+	writeJSON(w, http.StatusOK, inst)
+}
+
+func (h *Handler) handleEndDirectSwarm(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		return
+	}
+	if err := h.store.EndDirectSwarm(r.Context(), c.OrgID, c.UserID, r.PathValue("instanceID")); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ended": true})
+}
+
+// handleReviewTask provides explicit Approve & Complete / Request Changes sign-off on a Task.
+func (h *Handler) handleReviewTask(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	taskID := r.PathValue("task_id")
+	if !crypto.IsUUID(taskID) {
+		writeError(w, errBadRequest("invalid task id"))
+		return
+	}
+	var body struct {
+		Action   string `json:"action"` // "approve" | "request_changes"
+		Feedback string `json:"feedback"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(body.Action))
+	switch action {
+	case "approve":
+		doneStatus := "done"
+		updated, err := h.store.UpdateTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, UpdateTaskPatch{
+			Status: &doneStatus, ReviewAction: action, ReviewFeedback: strings.TrimSpace(body.Feedback),
+		})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
+
+	case "request_changes":
+		feedback := strings.TrimSpace(body.Feedback)
+		if feedback == "" {
+			writeError(w, errBadRequest("feedback is required when requesting changes"))
+			return
+		}
+		comment := TaskComment{TaskID: taskID, Kind: "comment", AuthorUserID: &c.UserID, Body: "Changes requested: " + feedback}
+		inProgress := "in_progress"
+		updated, err := h.store.UpdateTaskByID(r.Context(), c.OrgID, c.UserID, c.IsAdmin, taskID, UpdateTaskPatch{
+			Status: &inProgress, ReviewAction: action, ReviewFeedback: feedback,
+		})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if h.taskCommentTrigger != nil {
+			go h.taskCommentTrigger(context.Background(), TaskCommentTriggerEvent{
+				OrgID:         c.OrgID,
+				TaskID:        taskID,
+				CallerUserID:  c.UserID,
+				CallerIsAdmin: c.IsAdmin,
+				Comment:       comment,
+			})
+		}
+		writeJSON(w, http.StatusOK, updated)
+
+	default:
+		writeError(w, errBadRequest("action must be 'approve' or 'request_changes'"))
+	}
 }
 
 func (h *Handler) handleListSwarms(w http.ResponseWriter, r *http.Request) {

@@ -16,12 +16,14 @@ import (
 )
 
 type SwarmWorkspace struct {
-	Pool    *pgxpool.Pool
-	Objects s3.Store
+	Pool       *pgxpool.Pool
+	Objects    s3.Store
+	Store      *Store
+	Dispatcher SwarmDispatcher
 }
 
 // Resolve from a live execution binding on every operation. A linked task
-// never grants a direct peer access to the assigned swarm's files.
+// never grants a direct peer access to an assigned swarm's files.
 func (s *SwarmWorkspace) Apply(ctx context.Context, org, user, chat, profile string, req gitmemory.Request) (gitmemory.Result, error) {
 	var result gitmemory.Result
 	denied := errors.New("an active swarm member thread is required")
@@ -66,30 +68,35 @@ func (s *SwarmWorkspace) Apply(ctx context.Context, org, user, chat, profile str
 		if err != nil {
 			return err
 		}
-		return notifySwarmWorkspace(ctx, tx, org, instance)
+		return notifySwarmInstanceChanged(ctx, tx, org, instance)
 	})
 	return result, err
 }
 
 func activePeer(ctx context.Context, tx pgx.Tx, org, user, chat, profile string) (string, string, error) {
 	denied := errors.New("an active swarm member thread is required")
-	var instance, handle string
-	err := tx.QueryRow(ctx, `SELECT i.id::text,p.handle FROM swarm_peers p
-    JOIN swarm_instances i ON i.id=p.instance_id
-    JOIN teams t ON t.id=i.team_id
-    JOIN team_members tm ON tm.team_id=t.id
-    JOIN users u ON u.id=tm.user_id AND u.active AND u.org_id=t.org_id
-    WHERE t.org_id=$1 AND u.id=$2 AND p.chat_id=$3 AND p.profile_id=$4
-    AND NOT i.assigned AND p.running AND i.ended_at IS NULL FOR SHARE OF i,p,tm,u`, org, user, chat, profile).Scan(&instance, &handle)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `SELECT t.swarm_instance_id::text,m.handle FROM task_swarm_members m
-    JOIN channel_tasks t ON t.id=m.task_id AND t.org_id=m.org_id
-    JOIN swarm_instances i ON i.id=t.swarm_instance_id AND i.assigned AND i.task_id=t.id
-    JOIN users u ON u.id=$2 AND u.org_id=t.org_id AND u.active
-    WHERE m.org_id=$1 AND m.chat_id=$3 AND m.profile_id=$4 AND m.status='working'
-    AND t.swarm_instance_id IS NOT NULL AND t.deleted_at IS NULL AND NOT t.swarm_paused
-    FOR SHARE OF m,t,u,i`, org, user, chat, profile).Scan(&instance, &handle)
+	if !crypto.IsUUID(chat) || !crypto.IsUUID(profile) || !crypto.IsUUID(user) || !crypto.IsUUID(org) {
+		return "", "", denied
 	}
+	var instance, handle string
+	err := tx.QueryRow(ctx, `SELECT i.id::text, p.handle
+    FROM swarm_peers p
+    JOIN swarm_instances i ON i.id = p.instance_id
+    JOIN users u ON u.id = $2 AND u.org_id = i.org_id AND u.active
+    WHERE i.org_id = $1 AND p.chat_id = $3 AND p.profile_id = $4
+      AND p.status = 'working' AND NOT i.paused AND i.ended_at IS NULL
+      AND (
+        (i.assigned AND EXISTS (
+          SELECT 1 FROM channel_tasks t
+          WHERE t.id = i.task_id AND t.org_id = i.org_id AND t.deleted_at IS NULL
+        ))
+        OR (NOT i.assigned AND EXISTS (
+          SELECT 1 FROM team_members tm
+          JOIN teams t ON t.id = tm.team_id
+          WHERE tm.team_id = i.team_id AND tm.user_id = u.id AND t.org_id = i.org_id
+        ))
+      )
+    FOR SHARE OF i, p, u`, org, user, chat, profile).Scan(&instance, &handle)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", denied
 	}
@@ -120,15 +127,25 @@ func (s *SwarmWorkspace) Collect(ctx context.Context) error {
 	return nil
 }
 
-func notifySwarmWorkspace(ctx context.Context, tx pgx.Tx, org, id string) error {
+func notifySwarmInstanceChanged(ctx context.Context, tx db.Querier, org, id string) error {
 	var task, channel, project *string
-	if err := tx.QueryRow(ctx, `SELECT t.id::text,t.channel_id::text,t.project_id::text FROM swarm_instances i LEFT JOIN channel_tasks t ON t.id=i.task_id AND i.assigned WHERE i.id=$1`, id).Scan(&task, &channel, &project); err != nil {
+	var assigned bool
+	if err := tx.QueryRow(ctx, `SELECT i.assigned, t.id::text, t.channel_id::text, t.project_id::text
+ FROM swarm_instances i
+ LEFT JOIN channel_tasks t ON t.id = i.task_id AND i.assigned
+ WHERE i.id = $1`, id).Scan(&assigned, &task, &channel, &project); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			notifyWorkspaceSync(ctx, tx, org, "swarms", id)
+			return nil
+		}
 		return err
 	}
-	if task != nil {
-		return notifyTasksChanged(ctx, tx, org, channel, project, *task)
+	if assigned && task != nil && *task != "" {
+		if err := notifyTasksChanged(ctx, tx, org, channel, project, *task); err != nil {
+			return err
+		}
 	}
-	notifyWorkspaceSync(ctx, tx, org, "swarms", "")
+	notifyWorkspaceSync(ctx, tx, org, "swarms", id)
 	return nil
 }
 
@@ -140,19 +157,8 @@ func (h *Handler) readSwarmFile(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	id := r.PathValue("instanceID")
-	var task, team string
-	var assigned bool
-	if !crypto.IsUUID(id) || h.store.pool.QueryRow(ctx, `SELECT i.assigned,coalesce(i.task_id::text,''),coalesce(i.team_id::text,'') FROM swarm_instances i JOIN agent_swarms a ON a.id=i.swarm_id WHERE i.id=$1 AND a.org_id=$2 AND i.ended_at IS NULL`, id, c.OrgID).Scan(&assigned, &task, &team) != nil {
-		writeError(w, errNotFound("Unavailable swarm"))
-		return
-	}
-	if assigned {
-		if _, err := h.store.GetTaskByID(ctx, c.OrgID, c.UserID, c.IsAdmin, task); err != nil {
-			writeError(w, err)
-			return
-		}
-	} else if !h.store.inTeam(ctx, c.OrgID, c.UserID, team) {
-		writeError(w, errForbidden("Team membership required"))
+	if _, err := h.store.CheckSwarmInstanceAccess(ctx, c.OrgID, c.UserID, c.IsAdmin, id, false); err != nil {
+		writeError(w, err)
 		return
 	}
 	var result gitmemory.Result

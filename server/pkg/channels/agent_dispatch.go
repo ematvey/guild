@@ -451,7 +451,7 @@ func (d *AgentDispatcher) HandleTaskAutoDispatch(ctx context.Context, ev TaskAut
 		swarm, err := d.store.GetAgentSwarm(ctx, ev.OrgID, swarmID)
 		if err != nil || swarm == nil {
 			d.logger.Warn("swarm auto-dispatch: failed to load agent swarm", "task_id", ev.Task.ID, "swarm_id", swarmID, "err", err)
-		} else if d.startRoster(ctx, TaskRunEvent{OrgID: ev.OrgID, Task: ev.Task, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin}, *swarm, false) {
+		} else if d.StartAssignedSwarm(ctx, TaskRunEvent{OrgID: ev.OrgID, Task: ev.Task, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin}, *swarm, false) {
 			for _, id := range swarm.ParticipantProfileIDs {
 				seen[id] = struct{}{}
 			}
@@ -565,40 +565,9 @@ func (d *AgentDispatcher) HandleTaskRun(ctx context.Context, ev TaskRunEvent) {
 	d.handleTaskRunWithRule(ctx, ev, nil)
 }
 
-// DispatchRoster starts or resumes the persistent peers for a manual run.
+// DispatchRoster starts or resumes the assigned swarm instance for a manual run.
 func (d *AgentDispatcher) DispatchRoster(ctx context.Context, ev TaskRunEvent, swarm AgentSwarm) {
-	d.startRoster(ctx, ev, swarm, true)
-}
-
-func (d *AgentDispatcher) startRoster(ctx context.Context, ev TaskRunEvent, swarm AgentSwarm, manual bool) bool {
-	if d == nil || d.store == nil || d.runner == nil || len(swarm.ParticipantProfileIDs) < 2 {
-		return false
-	}
-	state, err := d.store.GetTaskSwarmInternal(ctx, ev.OrgID, ev.Task.ID)
-	if err != nil || state.Paused {
-		return false
-	}
-	var ids []string
-	for _, m := range state.Members {
-		if m.SupervisorID == "" {
-			ids = append(ids, m.ID)
-		}
-	}
-	if len(ids) > 0 {
-		if !manual {
-			return false
-		}
-	} else {
-		_, err = d.store.AddSwarmMember(ctx, ev.OrgID, ev.Task.ID, AddSwarmMemberInput{initialTeam: &swarm, initialIDs: &ids, ProfileID: swarm.ParticipantProfileIDs[0], Brief: swarm.Instructions})
-		if err != nil {
-			d.logger.Warn("cannot start task roster", "task_id", ev.Task.ID, "err", err)
-			return false
-		}
-	}
-	for _, id := range ids {
-		go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: ev.Task.ID, MemberID: id, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, PostFinalText: true})
-	}
-	return true
+	d.StartAssignedSwarm(ctx, ev, swarm, true)
 }
 
 func (d *AgentDispatcher) handleTaskRunWithRule(ctx context.Context, ev TaskRunEvent, rule *ColumnWorkflowRule) {
@@ -606,8 +575,8 @@ func (d *AgentDispatcher) handleTaskRunWithRule(ctx context.Context, ev TaskRunE
 }
 
 // dispatchColumnSwarmWorker handles a column workflow rule configured with
-// execution_mode = "spawn_swarm_worker" by creating a dedicated worker member
-// for ev.Profile (never reusing an existing Executor) and dispatching that worker.
+// execution_mode = "spawn_swarm_worker" by adding or waking a peer for
+// ev.Profile on the task's assigned SwarmInstance.
 func (d *AgentDispatcher) dispatchColumnSwarmWorker(ctx context.Context, ev TaskRunEvent, rule *ColumnWorkflowRule) {
 	if d == nil || d.store == nil || d.runner == nil {
 		return
@@ -616,42 +585,27 @@ func (d *AgentDispatcher) dispatchColumnSwarmWorker(ctx context.Context, ev Task
 	if rule != nil {
 		brief = strings.TrimSpace(rule.Instructions)
 	}
-	var worker *TaskSwarmMember
-	if state, err := d.store.GetTaskSwarmInternal(ctx, ev.OrgID, ev.Task.ID); err == nil {
-		for i := range state.Members {
-			m := &state.Members[i]
-			if m.Role == SwarmRoleWorker && m.ProfileID == ev.Profile.ID && m.Status != SwarmStatusDone {
-				worker = m
-				break
-			}
-		}
-	}
-	if worker == nil {
-		added, err := d.store.AddSwarmMember(ctx, ev.OrgID, ev.Task.ID, AddSwarmMemberInput{
-			ProfileID:   ev.Profile.ID,
-			ProfileSlug: ev.Profile.Slug,
-			Role:        SwarmRoleWorker,
-			Brief:       brief,
-		})
-		if err != nil {
-			d.logger.Warn("column workflow spawn_swarm_worker: add worker failed", "task_id", ev.Task.ID, "profile_id", ev.Profile.ID, "err", err)
-			return
-		}
-		worker = &added
+	instanceID, err := d.store.EnsureTaskSwarmInstance(ctx, ev.OrgID, ev.Task.ID, nil)
+	if err != nil {
+		d.logger.Warn("column workflow spawn_swarm_worker: ensure instance failed", "task_id", ev.Task.ID, "err", err)
+		return
 	}
 	triggerSummary := fmt.Sprintf("Column workflow rule triggered on %s.", taskStatusDisplayLabel(ev.Task.Status))
 	if brief != "" {
 		triggerSummary += "\n\nWorkflow instructions:\n" + brief
 	}
-	d.DispatchSwarmMember(ctx, SwarmDispatchEvent{
-		OrgID:          ev.OrgID,
-		TaskID:         ev.Task.ID,
-		MemberID:       worker.ID,
-		CallerUserID:   ev.CallerUserID,
-		CallerIsAdmin:  ev.CallerIsAdmin,
-		TriggerSummary: triggerSummary,
-		PostFinalText:  true,
-	})
+	if _, err := d.store.AddSwarmPeer(ctx, ev.OrgID, instanceID, AddSwarmPeerInput{
+		ProfileID:     ev.Profile.ID,
+		ProfileSlug:   ev.Profile.Slug,
+		Brief:         triggerSummary,
+		CallerUserID:  ev.CallerUserID,
+		CallerIsAdmin: ev.CallerIsAdmin,
+		Start:         true,
+	}); err != nil {
+		d.logger.Warn("column workflow spawn_swarm_worker: add peer failed", "task_id", ev.Task.ID, "profile_id", ev.Profile.ID, "err", err)
+		return
+	}
+	d.RunPendingPeers(ev.OrgID, instanceID)
 }
 
 // FormatTaskRunPrompt builds the prompt sent to an assigned agent for a task run.
@@ -723,25 +677,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		chName, chTopic, _ = d.store.GetChannelMeta(runCtx, ev.OrgID, channelID)
 	}
 
-	var executorMember *TaskSwarmMember
-	if rule == nil {
-		if m, lerr := d.store.EnsureIndividual(runCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, ""); lerr == nil {
-			if claimed, ok, cerr := d.store.ClaimSwarmMemberForTurnWithCaller(runCtx, ev.OrgID, ev.Task.ID, m.ID, ev.CallerUserID, ev.CallerIsAdmin); cerr == nil && ok && claimed != nil {
-				executorMember = claimed
-			} else if cerr == nil && !ok {
-				_, _ = d.store.MarkSwarmMemberPendingWakeupWithCaller(runCtx, ev.OrgID, ev.Task.ID, m.ID, "New executor task run requested while already working.", ev.CallerUserID, ev.CallerIsAdmin)
-				return
-			} else {
-				d.logger.Warn("swarm executor claim failed", "task_id", ev.Task.ID, "err", cerr)
-				return
-			}
-		}
-	}
-
 	prompt := FormatTaskRunPrompt(chName, chTopic, channelID, projectID, profileName, ev.Task, rule)
-	if executorMember != nil && executorMember.Steering != "" {
-		prompt += "\nHuman steering instructions, in revision order:\n" + executorMember.Steering
-	}
 
 	metadata := map[string]string{
 		"source":   "channel_task",
@@ -751,17 +687,12 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	if ev.Profile.SessionMode == "singleton" && !d.store.IsTaskOrgVisible(runCtx, ev.OrgID, ev.Task.ID) {
 		metadata["session_mode"] = "per_task"
 	}
-	if executorMember != nil {
-		metadata["swarm_member_id"] = executorMember.ID
-		metadata["swarm_handle"] = executorMember.Handle
-		metadata["swarm_turn_count"] = fmt.Sprintf("%d", executorMember.TurnCount)
-		if executorMember.ChatID != nil && strings.TrimSpace(*executorMember.ChatID) != "" {
-			executorChat := strings.TrimSpace(*executorMember.ChatID)
-			if d.store.IsTaskOrgVisible(runCtx, ev.OrgID, ev.Task.ID) || !d.store.IsProfileSingletonChat(runCtx, ev.OrgID, executorMember.ProfileID, executorChat) {
-				metadata["chat_id"] = executorChat
-			} else {
-				metadata["force_new_session"] = "true"
-			}
+	if ev.Task.ChatID != nil && crypto.IsUUID(strings.TrimSpace(*ev.Task.ChatID)) {
+		existingChat := strings.TrimSpace(*ev.Task.ChatID)
+		if d.store.IsTaskOrgVisible(runCtx, ev.OrgID, ev.Task.ID) || !d.store.IsProfileSingletonChat(runCtx, ev.OrgID, ev.Profile.ID, existingChat) {
+			metadata["chat_id"] = existingChat
+		} else {
+			metadata["force_new_session"] = "true"
 		}
 	}
 	if channelID != "" {
@@ -789,7 +720,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		replyBody = fmt.Sprintf("Task \"%s\" could not be completed: %s", ev.Task.Title, conciseErr(msg))
 	} else {
 		replyBody = strings.TrimSpace(res.FinalText)
-		if replyBody == "" && executorMember == nil {
+		if replyBody == "" {
 			replyBody = fmt.Sprintf("Completed task \"%s\".", ev.Task.Title)
 		}
 	}
@@ -800,36 +731,6 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 	actorLabel := profileName
 	if inst := d.store.GetChatTitle(postCtx, res.ChatID); inst != "" {
 		actorLabel = inst
-	}
-
-	var (
-		executorHadPendingWakeup     bool
-		executorPendingNote          string
-		executorPendingCallerUserID  string
-		executorPendingCallerIsAdmin bool
-		executorFinalStatus          string
-		executorMemberID             string
-	)
-	if executorMember != nil {
-		executorMemberID = executorMember.ID
-		nextExecutorStatus := SwarmStatusIdle
-		if failed {
-			nextExecutorStatus = SwarmStatusFailed
-		}
-		if updatedExecutor, hadPending, note, callerID, callerAdmin, cerr := d.store.CompleteSwarmMemberTurnWithCaller(postCtx, ev.OrgID, ev.Task.ID, executorMember.ID, nextExecutorStatus, strings.TrimSpace(res.ChatID), executorMember.TurnCount); cerr == nil {
-			executorHadPendingWakeup = hadPending
-			executorPendingNote = note
-			executorPendingCallerUserID = callerID
-			executorPendingCallerIsAdmin = callerAdmin
-			executorFinalStatus = updatedExecutor.Status
-			// Retirement and pause cancel the runner. Only a failed claim owns a failure event or a task transition.
-			if failed && executorFinalStatus != SwarmStatusFailed {
-				return
-			}
-		} else {
-			d.logger.Warn("swarm executor completion rejected", "task_id", ev.Task.ID, "err", cerr)
-			return
-		}
 	}
 
 	if channelID != "" {
@@ -859,17 +760,10 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		}
 	}
 
-	executorSenderHandle := ""
-	if executorMemberID != "" {
-		executorSenderHandle = executorMember.Handle
-	}
 	if failed {
 		d.store.RecordTaskEventWithMetadata(postCtx, ev.OrgID, ev.Task.ID, nil, &ev.Profile.ID, actorLabel, replyBody, commentMeta)
-	} else if !d.store.HasAgentCommentSince(postCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, executorMemberID, runStartedAt) {
-		_, postErr := d.store.postParticipantReply(postCtx, ev.OrgID, ev.Task.ID, PostSwarmMessageInput{
-			ProfileID: ev.Profile.ID, ProfileLabel: actorLabel, SenderMemberID: executorMemberID, SenderHandle: executorSenderHandle, Body: replyBody,
-		}, commentMeta)
-		if postErr != nil {
+	} else if !d.store.HasAgentCommentSince(postCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, "", runStartedAt) {
+		if _, postErr := d.store.PostAgentTaskCommentWithMetadata(postCtx, ev.OrgID, ev.Task.ID, ev.Profile.ID, actorLabel, replyBody, commentMeta); postErr != nil {
 			d.logger.Warn("task post agent comment failed", "task_id", ev.Task.ID, "profile", ev.Profile.Slug, "err", postErr)
 		}
 	}
@@ -880,7 +774,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 		}
 		shouldUpdate := false
 		isNotifyOnly := rule != nil && rule.ExecutionMode == "notify_only"
-		ownsTaskRun := !isNotifyOnly && (executorMember != nil || rule == nil)
+		ownsTaskRun := !isNotifyOnly && rule == nil
 		if ownsTaskRun {
 			if cid := strings.TrimSpace(res.ChatID); cid != "" && crypto.IsUUID(cid) && (current.ChatID == nil || *current.ChatID != cid) {
 				patch.ChatID = &cid
@@ -888,30 +782,7 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			}
 		}
 		if current.Status == "in_progress" {
-			// Swarm tasks and profile-assigned tasks with active/unacknowledged delegated
-			// workers are orchestrated across multiple turns; never force in_progress ->
-			// needs_review while delegated work is still in flight.
-			// Notify-only rules and independent column listeners never override task status
-			// unless an explicit AutoMoveToStatus is configured on the rule.
-			hasActiveDelegations := false
-			if !failed && d.store.pool != nil {
-				_ = d.store.pool.QueryRow(postCtx, `
-					SELECT EXISTS(
-						SELECT 1 FROM swarm_delegations
-						WHERE task_id = $1::uuid AND org_id = $2::uuid
-						  AND acknowledged_at IS NULL
-						  AND outcome IS DISTINCT FROM 'cancelled'
-					) OR EXISTS(
-						SELECT 1 FROM task_swarm_members
-						WHERE task_id = $1::uuid AND org_id = $2::uuid
-						  AND id::text <> $3
-						  AND status IN ('working', 'idle')
-					)`,
-					ev.Task.ID, ev.OrgID, executorMemberID,
-				).Scan(&hasActiveDelegations)
-			}
-			pausedCancellation := executorFinalStatus == SwarmStatusPaused || current.SwarmPaused != 0
-			if ownsTaskRun && !pausedCancellation && ((!hasActiveDelegations) || failed) {
+			if ownsTaskRun {
 				nextStatus := "needs_review"
 				if failed {
 					nextStatus = "blocked"
@@ -944,115 +815,46 @@ func (d *AgentDispatcher) handleTaskRunWithContext(ctx context.Context, ev TaskR
 			}
 		}
 	}
-
-	if executorMember != nil && executorHadPendingWakeup && !failed && executorFinalStatus == SwarmStatusIdle {
-		if latestSwarm, serr := d.store.GetTaskSwarmInternal(postCtx, ev.OrgID, ev.Task.ID); serr == nil && !latestSwarm.Paused {
-			summary := strings.TrimSpace(executorPendingNote)
-			if summary == "" {
-				summary = "Worker or team updates arrived while your initial Executor turn was running. Review the latest task and swarm messages and continue."
-			}
-			wakeupCallerUserID := ev.CallerUserID
-			wakeupCallerIsAdmin := ev.CallerIsAdmin
-			if crypto.IsUUID(executorPendingCallerUserID) {
-				wakeupCallerUserID = executorPendingCallerUserID
-				wakeupCallerIsAdmin = executorPendingCallerIsAdmin
-			}
-			go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-				OrgID:          ev.OrgID,
-				TaskID:         ev.Task.ID,
-				MemberID:       executorMember.ID,
-				CallerUserID:   wakeupCallerUserID,
-				CallerIsAdmin:  wakeupCallerIsAdmin,
-				TriggerSummary: summary,
-				PostFinalText:  false,
-			})
-		}
-	}
 }
 
-// HandleTaskCommentMention targets explicit handles first. Unaddressed human
-// comments wake the team unless they mention another organization Profile.
+// HandleTaskCommentMention wakes the linked assigned swarm instance (when a
+// human comments on a swarm-assigned task) or dispatches @mentioned profiles
+// and comment workflow rules.
 func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskCommentTriggerEvent) {
 	if d == nil || d.store == nil || d.runner == nil {
 		return
 	}
 
-	if ev.Comment.ParentCommentID != nil && ev.Comment.AuthorUserID != nil {
-		var worker string
-		if err := d.store.pool.QueryRow(ctx, `SELECT worker_id::text FROM swarm_delegations WHERE org_id=$1 AND task_id=$2 AND answer_id=$3 AND outcome IS NULL`, ev.OrgID, ev.TaskID, ev.Comment.ID).Scan(&worker); err == nil {
-			d.DispatchSwarmMember(ctx, SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: ev.TaskID, MemberID: worker, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, TriggerMessage: &ev.Comment, TriggerSummary: "A human answered your decision request. Read the answer with task_swarm_assignment."})
-			return
-		}
-	}
-	// Explicit mentions take precedence over general steering.
-	if swarm, err := d.store.GetTaskSwarmInternal(ctx, ev.OrgID, ev.TaskID); err == nil && len(swarm.Members) > 0 && !swarm.Paused {
-		mentionedWorkers := matchSwarmMembersInBody(ev.Comment.Body, swarm.Members)
-		if _, targeted := ev.Comment.Metadata["swarm_targets"]; targeted {
-			mentionedWorkers = nil
-			for _, m := range swarm.Members {
-				if ev.Comment.includesPeer(m.ID) {
-					mentionedWorkers = append(mentionedWorkers, m)
-				}
-			}
-			if len(mentionedWorkers) == 0 {
-				return
-			}
-		}
-		if len(mentionedWorkers) > 0 {
-			dispatched := make(map[string]struct{}, len(mentionedWorkers))
-			for _, m := range mentionedWorkers {
-				if m.ProfileID != "" {
-					dispatched[m.ProfileID] = struct{}{}
-				}
-				msgCopy := ev.Comment
-				targetID := m.ID
-				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{
-					OrgID:          ev.OrgID,
-					TaskID:         ev.TaskID,
-					MemberID:       targetID,
-					CallerUserID:   ev.CallerUserID,
-					CallerIsAdmin:  ev.CallerIsAdmin,
-					TriggerMessage: &msgCopy,
-					PostFinalText:  true,
-				})
-			}
-			d.dispatchCommentWorkflowRules(ctx, ev, dispatched)
-			return
-		}
-		// No explicit swarm handle mentioned: if there is no external @Profile mention,
-		// deliver human instructions to the team.
-		externalMatch := false
-		if !ev.Comment.SwarmMessage && strings.Contains(ev.Comment.Body, "@") && d.listProfiles != nil {
-			if profiles, perr := d.listProfiles(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin); perr == nil {
-				externalMatch = len(MatchMentionedProfiles(ev.Comment.Body, profiles)) > 0
-			}
-		}
-		if !externalMatch && ev.Comment.AuthorUserID != nil && ev.Comment.AuthorProfileID == nil && len(swarm.Members) > 0 {
-			dispatched := map[string]struct{}{}
-			for _, m := range swarm.Members {
-				if m.Status == SwarmStatusPaused || m.SupervisorID != "" {
-					continue
-				}
-				dispatched[m.ProfileID] = struct{}{}
-				go d.DispatchSwarmMember(context.Background(), SwarmDispatchEvent{OrgID: ev.OrgID, TaskID: ev.TaskID, MemberID: m.ID, CallerUserID: ev.CallerUserID, CallerIsAdmin: ev.CallerIsAdmin, TriggerMessage: &ev.Comment, PostFinalText: true})
-			}
-			d.dispatchCommentWorkflowRules(ctx, ev, dispatched)
-			return
+	var externalMatch bool
+	var profiles []ProfileCandidate
+	if d.listProfiles != nil && strings.Contains(ev.Comment.Body, "@") {
+		if p, perr := d.listProfiles(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin); perr == nil {
+			profiles = p
+			externalMatch = len(MatchMentionedProfiles(ev.Comment.Body, profiles)) > 0
 		}
 	}
 
-	if ev.Comment.SwarmMessage {
-		return
-	}
-	if d.listProfiles == nil || !strings.Contains(ev.Comment.Body, "@") {
+	// Thin task-to-swarm wakeup hook: wake the task's assigned swarm instance on human comments.
+	if instanceID, post, woken := d.store.WakeSwarmForTaskComment(ctx, ev.OrgID, ev.TaskID, ev.CallerUserID, ev.CallerIsAdmin, ev.Comment, externalMatch); woken {
+		if post != nil {
+			go d.DeliverLivePeerPost(context.Background(), ev.OrgID, instanceID, *post)
+		}
+		go d.RunPendingPeers(ev.OrgID, instanceID)
 		d.dispatchCommentWorkflowRules(ctx, ev, nil)
 		return
 	}
 
-	profiles, err := d.listProfiles(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin)
-	if err != nil {
-		d.logger.Warn("task comment agent dispatch: list profiles failed", "task_id", ev.TaskID, "err", err)
+	if d.listProfiles == nil || !strings.Contains(ev.Comment.Body, "@") {
+		d.dispatchCommentWorkflowRules(ctx, ev, nil)
 		return
+	}
+	if profiles == nil {
+		var err error
+		profiles, err = d.listProfiles(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin)
+		if err != nil {
+			d.logger.Warn("task comment agent dispatch: list profiles failed", "task_id", ev.TaskID, "err", err)
+			return
+		}
 	}
 	matched := MatchMentionedProfiles(ev.Comment.Body, profiles)
 	if len(matched) == 0 {
@@ -1082,9 +884,6 @@ func (d *AgentDispatcher) HandleTaskCommentMention(ctx context.Context, ev TaskC
 }
 
 func (d *AgentDispatcher) dispatchCommentWorkflowRules(ctx context.Context, ev TaskCommentTriggerEvent, alreadyDispatched map[string]struct{}) {
-	if ev.Comment.SwarmMessage {
-		return
-	}
 	task, err := d.store.GetTaskByID(ctx, ev.OrgID, ev.CallerUserID, ev.CallerIsAdmin, ev.TaskID)
 	if err != nil || task == nil {
 		return

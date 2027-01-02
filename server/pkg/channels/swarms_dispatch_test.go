@@ -30,7 +30,7 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugIgnoresTurnLimit(t *testing.T) 
 		t.Fatalf("legacy turn limit survived creation: %d", swarm.MaxTurns)
 	}
 
-	// 1. Create task assigned to swarm by slug -> allocates delivery-swarm-1.
+	// 1. Create task assigned to swarm by slug -> allocates delivery-swarm-1 and a swarm_instance_id.
 	task1, err := store.CreateTask(ctx, orgID, aliceID, false, channelID, channels.CreateTaskInput{
 		Title:        "Ship billing webhook retry",
 		AssigneeType: strPtr("swarm"),
@@ -51,12 +51,8 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugIgnoresTurnLimit(t *testing.T) 
 	if task1.SwarmInstanceSlug != "delivery-swarm-1" {
 		t.Fatalf("expected swarm_instance_slug=delivery-swarm-1, got %q", task1.SwarmInstanceSlug)
 	}
-	st1, err := store.GetTaskSwarmInternal(ctx, orgID, task1.ID)
-	if err != nil {
-		t.Fatalf("GetTaskSwarmInternal task1: %v", err)
-	}
-	if st1.MaxTurns != 0 {
-		t.Fatalf("expected task1 swarm_max_turns=0, got %d", st1.MaxTurns)
+	if task1.SwarmInstanceID == nil || *task1.SwarmInstanceID == "" {
+		t.Fatalf("expected swarm_instance_id on task1, got %v", task1.SwarmInstanceID)
 	}
 
 	// 2. Create unassigned task, then update with swarm UUID -> allocates delivery-swarm-2.
@@ -66,8 +62,8 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugIgnoresTurnLimit(t *testing.T) 
 	if err != nil {
 		t.Fatalf("CreateTask task2: %v", err)
 	}
-	if task2.SwarmInstanceSlug != "" {
-		t.Fatalf("expected empty swarm_instance_slug on unassigned task, got %q", task2.SwarmInstanceSlug)
+	if task2.SwarmInstanceSlug != "" || task2.SwarmInstanceID != nil {
+		t.Fatalf("expected empty swarm instance on unassigned task, got slug=%q id=%v", task2.SwarmInstanceSlug, task2.SwarmInstanceID)
 	}
 
 	task2, err = store.UpdateTaskByID(ctx, orgID, aliceID, false, task2.ID, channels.UpdateTaskPatch{
@@ -83,26 +79,23 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugIgnoresTurnLimit(t *testing.T) 
 	if task2.AssigneeLabel != swarm.Label {
 		t.Fatalf("expected assignee_label=%q, got %q", swarm.Label, task2.AssigneeLabel)
 	}
-	st2, err := store.GetTaskSwarmInternal(ctx, orgID, task2.ID)
-	if err != nil {
-		t.Fatalf("GetTaskSwarmInternal task2: %v", err)
-	}
-	if st2.MaxTurns != 0 {
-		t.Fatalf("expected task2 swarm_max_turns=0, got %d", st2.MaxTurns)
+	if task2.SwarmInstanceID == nil || *task2.SwarmInstanceID == "" {
+		t.Fatalf("expected swarm_instance_id on task2, got %v", task2.SwarmInstanceID)
 	}
 
-	// 3. Updating non-assignee fields preserves existing swarm_instance_slug.
+	// 3. Updating non-assignee fields preserves existing swarm_instance_slug and swarm_instance_id.
+	origInstID := *task2.SwarmInstanceID
 	task2, err = store.UpdateTaskByID(ctx, orgID, aliceID, false, task2.ID, channels.UpdateTaskPatch{
 		Title: strPtr("Harden OAuth PKCE flow (v2)"),
 	})
 	if err != nil {
 		t.Fatalf("UpdateTaskByID title only: %v", err)
 	}
-	if task2.SwarmInstanceSlug != "delivery-swarm-2" {
-		t.Fatalf("expected swarm_instance_slug preserved as delivery-swarm-2, got %q", task2.SwarmInstanceSlug)
+	if task2.SwarmInstanceSlug != "delivery-swarm-2" || task2.SwarmInstanceID == nil || *task2.SwarmInstanceID != origInstID {
+		t.Fatalf("expected swarm instance preserved, got slug=%q id=%v", task2.SwarmInstanceSlug, task2.SwarmInstanceID)
 	}
 
-	// 4. Reassigning to a non-swarm ('member') clears swarm_instance_slug.
+	// 4. Reassigning to a non-swarm ('member') clears swarm_instance_slug and swarm_instance_id.
 	task2, err = store.UpdateTaskByID(ctx, orgID, aliceID, false, task2.ID, channels.UpdateTaskPatch{
 		AssigneeType: strPtr("member"),
 		AssigneeID:   strPtr(aliceID),
@@ -110,19 +103,19 @@ func TestSwarmTaskAssignmentMonotonicInstanceSlugIgnoresTurnLimit(t *testing.T) 
 	if err != nil {
 		t.Fatalf("UpdateTaskByID reassign member: %v", err)
 	}
-	if task2.SwarmInstanceSlug != "" {
-		t.Fatalf("expected swarm_instance_slug cleared on member reassignment, got %q", task2.SwarmInstanceSlug)
+	if task2.SwarmInstanceSlug != "" || task2.SwarmInstanceID != nil {
+		t.Fatalf("expected swarm instance cleared on member reassignment, got slug=%q id=%v", task2.SwarmInstanceSlug, task2.SwarmInstanceID)
 	}
 
-	// 5. Clearing assignee clears swarm_instance_slug.
+	// 5. Clearing assignee clears swarm_instance_slug and swarm_instance_id.
 	task1, err = store.UpdateTaskByID(ctx, orgID, aliceID, false, task1.ID, channels.UpdateTaskPatch{
 		ClearAssignee: true,
 	})
 	if err != nil {
 		t.Fatalf("UpdateTaskByID clear assignee: %v", err)
 	}
-	if task1.SwarmInstanceSlug != "" {
-		t.Fatalf("expected swarm_instance_slug cleared on unassign, got %q", task1.SwarmInstanceSlug)
+	if task1.SwarmInstanceSlug != "" || task1.SwarmInstanceID != nil {
+		t.Fatalf("expected swarm instance cleared on unassign, got slug=%q id=%v", task1.SwarmInstanceSlug, task1.SwarmInstanceID)
 	}
 }
 
@@ -160,7 +153,7 @@ func TestSwarmAutoDispatchStartsAllPeers(t *testing.T) {
 	var call swarmRunCall
 	handles := map[string]bool{}
 	for _, c := range runner.snapshot() {
-		if c.Metadata["source"] != "task_swarm" || c.Metadata["session_mode"] != "per_task" || c.Metadata["swarm_member_id"] == "" {
+		if c.Metadata["source"] != "task_swarm" || c.Metadata["session_mode"] != "per_task" || c.Metadata["swarm_peer_id"] == "" {
 			t.Fatalf("non-peer dispatch: %v", c.Metadata)
 		}
 		if c.Metadata["swarm_handle"] == "research-agent-1" {
@@ -174,48 +167,39 @@ func TestSwarmAutoDispatchStartsAllPeers(t *testing.T) {
 	if len(handles) != 3 {
 		t.Fatalf("expected three distinct sessions: %v", handles)
 	}
-	if call.Metadata["source"] != "task_swarm" {
-		t.Fatalf("expected metadata source=task_swarm, got %q", call.Metadata["source"])
-	}
 	if call.Metadata["session_mode"] != "per_task" || call.Metadata["force_new_session"] != "true" {
 		t.Fatalf("expected forced task-specific session metadata, got %+v", call.Metadata)
 	}
 	if call.Metadata["swarm_instance_slug"] != "qa-swarm-1" {
 		t.Fatalf("expected swarm_instance_slug=qa-swarm-1, got %q", call.Metadata["swarm_instance_slug"])
 	}
+	if call.Metadata["swarm_instance_id"] == "" {
+		t.Fatalf("expected swarm_instance_id metadata, got %+v", call.Metadata)
+	}
 	if call.Metadata["chat_id"] != "" {
 		t.Fatalf("expected no pre-bound singleton chat_id, got %q", call.Metadata["chat_id"])
 	}
-	for _, want := range []string{"Coordinate test execution across workers."} {
+	for _, want := range []string{"Coordinate test execution across workers.", "You are @research-agent-1", "Linked Task:"} {
 		if !strings.Contains(call.Prompt, want) {
 			t.Errorf("dispatch prompt missing %q:\n%s", want, call.Prompt)
 		}
 	}
 
-	// Verify that all configured instances are peers.
-	state, err := store.GetTaskSwarmInternal(ctx, orgID, task.ID)
-	if err != nil {
-		t.Fatalf("GetTaskSwarmInternal: %v", err)
+	// Verify that all configured instances are unified swarm peers.
+	inst, err := store.GetTaskSwarmInstance(ctx, orgID, aliceID, false, task.ID, channels.SwarmPeerQuery{IncludeDormant: true})
+	if err != nil || inst == nil {
+		t.Fatalf("GetTaskSwarmInstance: %+v %v", inst, err)
 	}
-	if len(state.Members) != 3 {
-		t.Fatalf("expected three participants, got %d", len(state.Members))
+	if len(inst.Peers) != 3 {
+		t.Fatalf("expected three participants, got %d", len(inst.Peers))
 	}
-	for _, m := range state.Members {
-		if m.SupervisorID != "" || !handles[m.Handle] {
-			t.Fatalf("unexpected peer %+v", m)
+	for _, p := range inst.Peers {
+		if !handles[p.Handle] {
+			t.Fatalf("unexpected peer %+v", p)
 		}
 	}
-	if !handles["participant-1"] || !handles["participant-2"] {
+	if !handles["participant-1"] || !handles["participant-2"] || !handles["research-agent-1"] {
 		t.Fatalf("instance handles %v", handles)
-	}
-	if !handles["research-agent-1"] {
-		t.Fatal("missing configured peer")
-	}
-	if call.Metadata["swarm_handle"] != "research-agent-1" {
-		t.Fatalf("expected metadata swarm_handle=research-agent-1, got %q", call.Metadata["swarm_handle"])
-	}
-	if !strings.Contains(call.Prompt, "You are @research-agent-1") {
-		t.Fatalf("expected Lead prompt to include task-local handle @research-agent-1:\n%s", call.Prompt)
 	}
 }
 
@@ -277,7 +261,7 @@ func TestSwarmLeadSelfDirectedTransitionNotOverwritten(t *testing.T) {
 	}
 }
 
-func TestPersistentPeersNumberedPerTask(t *testing.T) {
+func TestPersistentPeersNumberedPerInstance(t *testing.T) {
 	s, org, user, _, _, profile, ch, _ := setupTasksFixture(t)
 	ctx := context.Background()
 	for i := 0; i < 2; i++ {
@@ -285,14 +269,18 @@ func TestPersistentPeersNumberedPerTask(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lead, err := s.EnsureIndividual(ctx, org, task.ID, profile, "")
-		if err != nil || lead.Handle != "research-agent-1" {
-			t.Fatalf("lead %+v: %v", lead, err)
+		instID, err := s.EnsureTaskSwarmInstance(ctx, org, task.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := s.AddSwarmPeer(ctx, org, instID, channels.AddSwarmPeerInput{ProfileID: profile})
+		if err != nil || first.Handle != "research-agent-1" {
+			t.Fatalf("first %+v: %v", first, err)
 		}
 		for _, want := range []string{"participant-1", "participant-2"} {
-			m, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{ProfileID: taskParticipantID, SupervisorID: lead.ID, Persistent: true})
-			if err != nil || m.Handle != want || m.SupervisorID != "" || m.DelegationID != "" {
-				t.Fatalf("peer %+v: %v", m, err)
+			p, err := s.AddSwarmPeer(ctx, org, instID, channels.AddSwarmPeerInput{ProfileID: taskParticipantID})
+			if err != nil || p.Handle != want {
+				t.Fatalf("peer %+v: %v", p, err)
 			}
 		}
 	}

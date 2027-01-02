@@ -1,7 +1,9 @@
-// Team Agent Swarms REST API client.
+// Team Agent Swarms and unified SwarmInstance REST API client.
 
 import type { UpsertProfileInput } from "../../views/org/runtime/runtime-api";
 import { request } from "./request";
+
+export type SwarmStatus = "idle" | "working" | "paused" | "done" | "failed";
 
 export interface SwarmProfileSummary {
   id: string;
@@ -89,33 +91,118 @@ export interface SwarmWorkspace {
   files: { path: string; author: string; revision: string; time: string }[];
   topics: { topic: string; author: string; body: string; time: string }[];
 }
-export interface SwarmInstance {
-  workspace?: SwarmWorkspace;
+
+export interface SwarmPeer {
   id: string;
-  slug: string;
-  task_id?: string;
-  peers: {
-    handle: string;
-    working: boolean;
-    status?: "idle" | "working" | "paused" | "done" | "failed";
-    profile_label?: string;
-    chat_id?: string | null;
-    turn_count?: number;
-    turn_started_at?: string | null;
-    last_activity_at?: string | null;
-    status_reason?: string;
-  }[];
-  posts: { addressed_handles?: string[]; author: string; body: string; created_at: string }[];
+  instance_id?: string;
+  handle: string;
+  profile_id?: string;
+  profile_slug?: string;
+  profile_label?: string;
+  working: boolean;
+  status: SwarmStatus;
+  chat_id?: string | null;
+  brief?: string;
+  model_override?: string;
+  model_route?: string;
+  runtime_kind?: string;
+  harness?: string;
+  machine_id?: string;
+  turn_count?: number;
+  turn_started_at?: string | null;
+  last_activity_at?: string | null;
+  status_reason?: string;
+  current_focus?: string;
+  dormant?: boolean;
+  created_at?: string;
 }
 
-export function postToSwarm(swarmId: string, instanceId: string | undefined, body: string, taskId?: string) {
+export interface SwarmPost {
+  id: number | string;
+  author: string;
+  author_user_id?: string | null;
+  author_profile_id?: string | null;
+  sender_handle?: string;
+  recipient_handle?: string;
+  addressed_handles?: string[];
+  human_reply?: boolean;
+  body: string;
+  created_at: string;
+}
+
+export interface SwarmInstance {
+  id: string;
+  org_id?: string;
+  swarm_id?: string;
+  team_id?: string;
+  slug: string;
+  task_id?: string;
+  assigned?: boolean;
+  paused?: boolean;
+  total_turns?: number;
+  total_peers?: number;
+  dormant_count?: number;
+  dm_count?: number;
+  workspace?: SwarmWorkspace;
+  peers: SwarmPeer[];
+  posts: SwarmPost[];
+  created_at?: string;
+  ended_at?: string | null;
+}
+
+export interface AddSwarmPeerInput {
+  profile_id?: string;
+  profile_slug?: string;
+  handle?: string;
+  brief?: string;
+  model_override?: string;
+  start?: boolean;
+}
+
+export async function getSwarmInstance(
+  instanceId: string,
+  opts?: { includeDormant?: boolean; limit?: number },
+): Promise<SwarmInstance> {
+  const qs = new URLSearchParams();
+  if (opts?.includeDormant) qs.set("include_dormant", "1");
+  if (opts?.limit && opts.limit > 0) qs.set("limit", String(opts.limit));
+  const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
+  return request<SwarmInstance>("GET", `/api/v1/swarm-instances/${encodeURIComponent(instanceId)}${suffix}`);
+}
+
+export function postToSwarm(
+  swarmId: string | undefined,
+  instanceId: string | undefined,
+  body: string,
+  taskId?: string,
+  addProfileId?: string,
+) {
   return request<{ id: string }>(
     "POST",
-    instanceId ? `/api/v1/swarm-instances/${instanceId}/messages` : `/api/v1/swarms/${swarmId}/start`,
-    { body, task_id: taskId },
+    instanceId
+      ? `/api/v1/swarm-instances/${encodeURIComponent(instanceId)}/messages`
+      : `/api/v1/swarms/${encodeURIComponent(swarmId ?? "")}/start`,
+    { body, task_id: taskId, add_profile_id: addProfileId },
   );
 }
 
+export function addSwarmPeer(instanceId: string, input: AddSwarmPeerInput): Promise<SwarmPeer> {
+  return request<SwarmPeer>("POST", `/api/v1/swarm-instances/${encodeURIComponent(instanceId)}/peers`, input);
+}
+
+export function updateSwarmPeer(instanceId: string, peerId: string, status: SwarmStatus): Promise<SwarmPeer> {
+  return request<SwarmPeer>(
+    "PATCH",
+    `/api/v1/swarm-instances/${encodeURIComponent(instanceId)}/peers/${encodeURIComponent(peerId)}`,
+    { status },
+  );
+}
+
+export function setSwarmInstancePaused(instanceId: string, paused: boolean): Promise<SwarmInstance> {
+  const action = paused ? "pause" : "resume";
+  return request<SwarmInstance>("POST", `/api/v1/swarm-instances/${encodeURIComponent(instanceId)}/${action}`, {});
+}
+
 export function endSwarm(id: string) {
-  return request("POST", `/api/v1/swarm-instances/${id}/end`, {});
+  return request("POST", `/api/v1/swarm-instances/${encodeURIComponent(id)}/end`, {});
 }

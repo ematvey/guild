@@ -645,31 +645,31 @@ func validateSwarmAdmissionTx(ctx context.Context, tx pgx.Tx, in SubmitRequest) 
 	if in.Metadata == nil {
 		return nil
 	}
-	memberID := strings.TrimSpace(in.Metadata["swarm_member_id"])
-	taskID := strings.TrimSpace(in.Metadata["task_id"])
-	if !crypto.IsUUID(memberID) || !crypto.IsUUID(taskID) {
+	instanceID := strings.TrimSpace(in.Metadata["swarm_instance_id"])
+	peerID := strings.TrimSpace(in.Metadata["swarm_peer_id"])
+	if !crypto.IsUUID(instanceID) || !crypto.IsUUID(peerID) {
 		return nil
 	}
 	var status string
 	var turnCount int
 	var swarmPaused bool
 	err := tx.QueryRow(ctx,
-		`SELECT m.status, m.turn_count, COALESCE(ct.swarm_paused, FALSE)
-		 FROM task_swarm_members m
-		 JOIN channel_tasks ct ON ct.id = m.task_id
-		 WHERE m.id = $1::uuid AND m.task_id = $2::uuid AND m.org_id = $3::uuid
-		   AND ct.deleted_at IS NULL
-		 FOR UPDATE OF m`,
-		memberID, taskID, in.OrgID,
+		`SELECT p.status, p.turn_count, i.paused
+		 FROM swarm_peers p
+		 JOIN swarm_instances i ON i.id = p.instance_id
+		 WHERE p.id = $1::uuid AND p.instance_id = $2::uuid AND i.org_id = $3::uuid
+		   AND i.ended_at IS NULL
+		 FOR UPDATE OF p`,
+		peerID, instanceID, in.OrgID,
 	).Scan(&status, &turnCount, &swarmPaused)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return badRequest("swarm member or task is no longer active", 409)
+		return badRequest("swarm peer or instance is no longer active", 409)
 	}
 	if err != nil {
 		return err
 	}
 	if swarmPaused || status != "working" {
-		return badRequest("swarm member is paused or retired", 409)
+		return badRequest("swarm peer is paused or stopped", 409)
 	}
 	if expectedStr := strings.TrimSpace(in.Metadata["swarm_turn_count"]); expectedStr != "" {
 		if expected, pErr := strconv.Atoi(expectedStr); pErr == nil && expected != turnCount {

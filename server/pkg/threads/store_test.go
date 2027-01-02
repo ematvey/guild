@@ -40,13 +40,16 @@ func TestGetChatLinkedInternalThreadAccessControl(t *testing.T) {
 	mustExec(`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES ($1, $2, $3, 'worker-1', true)`, boardTaskChatID, f.orgID, f.alice.ID)
 	mustExec(`INSERT INTO channel_tasks (id, org_id, board_id, task_number, task_key, title, chat_id) VALUES ($1, $2, $3, 1, 'OPS-1', 'Board task', $4)`, boardTaskID, f.orgID, boardID, boardTaskChatID)
 
-	// 2. Internal chat linked to a task_swarm_members row on an org-visible channel task -> Bob CAN read.
+	// 2. Internal chat linked to a swarm_peers row on an org-visible channel task -> Bob CAN read.
 	swarmWorkerChatID := crypto.UUIDv7()
 	orgChTaskID := crypto.UUIDv7()
+	swarmInstID := crypto.UUIDv7()
 	mustExec(`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES ($1, $2, $3, 'worker-2', true)`, swarmWorkerChatID, f.orgID, f.alice.ID)
 	mustExec(`INSERT INTO channel_tasks (id, org_id, channel_id, title) VALUES ($1, $2, $3, 'Org channel task')`, orgChTaskID, f.orgID, orgChannelID)
-	mustExec(`INSERT INTO task_swarm_members (id, org_id, task_id, profile_id, handle, role, status, chat_id) VALUES ($1, $2, $3, $4, 'worker-2', 'worker', 'idle', $5)`,
-		crypto.UUIDv7(), f.orgID, orgChTaskID, profileID, swarmWorkerChatID)
+	mustExec(`INSERT INTO swarm_instances (id, org_id, slug, instructions, machine_pool, task_id, assigned) VALUES ($1, $2, 'ops-swarm-1', '', '', $3, true)`, swarmInstID, f.orgID, orgChTaskID)
+	mustExec(`UPDATE channel_tasks SET swarm_instance_id = $1 WHERE id = $2`, swarmInstID, orgChTaskID)
+	mustExec(`INSERT INTO swarm_peers (id, instance_id, profile_id, handle, status, chat_id) VALUES ($1, $2, $3, 'worker-2', 'idle', $4)`,
+		crypto.UUIDv7(), swarmInstID, profileID, swarmWorkerChatID)
 
 	// 3. Internal chat linked to a private channel task (Alice only) -> Bob CANNOT read.
 	privTaskChatID := crypto.UUIDv7()

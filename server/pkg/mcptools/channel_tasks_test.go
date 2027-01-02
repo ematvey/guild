@@ -562,23 +562,29 @@ func TestChannelPostMessageRecordsMentionsAndTaskCommentResolvesSwarmMember(t *t
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	w1, err := chStore.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+	instID, err := chStore.EnsureTaskSwarmInstance(ctx, orgID, task.ID, nil)
+	if err != nil {
+		t.Fatalf("ensure swarm instance: %v", err)
+	}
+	w1, err := chStore.AddSwarmPeer(ctx, orgID, instID, channels.AddSwarmPeerInput{
 		ProfileID: profileID,
 		Handle:    "worker-1",
-		Role:      channels.SwarmRoleWorker,
-		ChatID:    worker1ChatID,
 	})
 	if err != nil {
 		t.Fatalf("add worker-1: %v", err)
 	}
-	w2, err := chStore.AddSwarmMember(ctx, orgID, task.ID, channels.AddSwarmMemberInput{
+	if _, err := pool.Exec(ctx, `UPDATE swarm_peers SET chat_id = $1 WHERE id = $2`, worker1ChatID, w1.ID); err != nil {
+		t.Fatalf("bind worker-1 chat: %v", err)
+	}
+	w2, err := chStore.AddSwarmPeer(ctx, orgID, instID, channels.AddSwarmPeerInput{
 		ProfileID: profileID,
 		Handle:    "worker-2",
-		Role:      channels.SwarmRoleWorker,
-		ChatID:    worker2ChatID,
 	})
 	if err != nil {
 		t.Fatalf("add worker-2: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE swarm_peers SET chat_id = $1 WHERE id = $2`, worker2ChatID, w2.ID); err != nil {
+		t.Fatalf("bind worker-2 chat: %v", err)
 	}
 
 	actor := &mcptools.ActorIdentity{
@@ -595,7 +601,7 @@ func TestChannelPostMessageRecordsMentionsAndTaskCommentResolvesSwarmMember(t *t
 		Resolver: mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
 			return actor, nil
 		}),
-	}).WithChannelTasks(chStore).WithTaskSwarm(chStore, nil)
+	}).WithChannelTasks(chStore).WithSwarmRuntime(chStore, nil)
 
 	callRPC := func(name string, args map[string]any) map[string]any {
 		t.Helper()
@@ -628,29 +634,18 @@ func TestChannelPostMessageRecordsMentionsAndTaskCommentResolvesSwarmMember(t *t
 		t.Fatalf("expected 1 unread mention for Alice after MCP channel_post_message, got %d", len(mentions))
 	}
 
-	// 2. task_comment_post from worker-1's chat attributes sender_member_id=w1.ID,
-	// so HasAgentCommentSince is true for w1 and false for sibling w2 sharing profileID!
+	// 2. task_comment_post from worker-1's chat records a card comment with author_profile_id.
 	commentObj := callRPC("task_comment_post", map[string]any{
 		"task_id": task.ID,
 		"body":    "Worker 1 completed slice A.",
 	})
-	if gotMemberID, _ := commentObj["sender_member_id"].(string); gotMemberID != w1.ID {
-		t.Fatalf("expected sender_member_id=%s, got %q (%+v)", w1.ID, gotMemberID, commentObj)
+	if gotBody, _ := commentObj["body"].(string); gotBody != "Worker 1 completed slice A." {
+		t.Fatalf("unexpected comment: %+v", commentObj)
 	}
-	if !chStore.HasAgentCommentSince(ctx, orgID, task.ID, profileID, w1.ID, task.CreatedAt) {
-		t.Fatalf("expected HasAgentCommentSince true for worker-1")
+	if !chStore.HasAgentCommentSince(ctx, orgID, task.ID, profileID, "", task.CreatedAt) {
+		t.Fatalf("expected HasAgentCommentSince true for profile")
 	}
-	if chStore.HasAgentCommentSince(ctx, orgID, task.ID, profileID, w2.ID, task.CreatedAt) {
-		t.Fatalf("expected HasAgentCommentSince false for sibling worker-2 sharing profileID")
-	}
-
-	// 3. A legacy/non-swarm comment (sender_member_id IS NULL) from profileID still matches HasAgentCommentSince.
-	if _, err := chStore.PostAgentTaskComment(ctx, orgID, task.ID, profileID, "Worker", "Legacy unattributed comment"); err != nil {
-		t.Fatalf("PostAgentTaskComment: %v", err)
-	}
-	if !chStore.HasAgentCommentSince(ctx, orgID, task.ID, profileID, w2.ID, task.CreatedAt) {
-		t.Fatalf("expected HasAgentCommentSince true when sender_member_id IS NULL and author_profile_id matches")
-	}
+	_ = w2
 }
 
 func TestChannelReadPostAndTaskCommentACLs(t *testing.T) {
@@ -740,13 +735,19 @@ func TestChannelReadPostAndTaskCommentACLs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create roTask: %v", err)
 	}
-	if _, err := chStore.AddSwarmMember(ctx, orgAID, privTask.ID, channels.AddSwarmMemberInput{
+	privInstID, err := chStore.EnsureTaskSwarmInstance(ctx, orgAID, privTask.ID, nil)
+	if err != nil {
+		t.Fatalf("EnsureTaskSwarmInstance: %v", err)
+	}
+	privPeer, err := chStore.AddSwarmPeer(ctx, orgAID, privInstID, channels.AddSwarmPeerInput{
 		ProfileID: profileID,
 		Handle:    "priv-worker",
-		Role:      channels.SwarmRoleWorker,
-		ChatID:    swarmChatID,
-	}); err != nil {
-		t.Fatalf("AddSwarmMember: %v", err)
+	})
+	if err != nil {
+		t.Fatalf("AddSwarmPeer: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE swarm_peers SET chat_id = $1, status = 'working', running = true WHERE id = $2`, swarmChatID, privPeer.ID); err != nil {
+		t.Fatalf("bind privPeer chat: %v", err)
 	}
 
 	var activeActor *mcptools.ActorIdentity
@@ -754,7 +755,7 @@ func TestChannelReadPostAndTaskCommentACLs(t *testing.T) {
 		Resolver: mcptools.ActorResolverFunc(func(r *http.Request) (*mcptools.ActorIdentity, error) {
 			return activeActor, nil
 		}),
-	}).WithChannelTasks(chStore).WithTaskSwarm(chStore, nil)
+	}).WithChannelTasks(chStore).WithSwarmRuntime(chStore, nil)
 
 	callTool := func(actor *mcptools.ActorIdentity, name string, args map[string]any) (bool, map[string]any) {
 		t.Helper()

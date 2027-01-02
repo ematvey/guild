@@ -186,9 +186,10 @@ func (h *ToolHandler) isChannelOriginatedChat(ctx context.Context, orgID, chatID
 				  AND ct.chat_id IN (SELECT id FROM ancestry)
 			)
 			OR EXISTS (
-				SELECT 1 FROM task_swarm_members tsm
-				WHERE tsm.org_id = $2::uuid
-				  AND tsm.chat_id IN (SELECT id FROM ancestry)
+				SELECT 1 FROM swarm_peers sp
+				JOIN swarm_instances si ON si.id = sp.instance_id
+				WHERE si.org_id = $2::uuid
+				  AND sp.chat_id IN (SELECT id FROM ancestry)
 			)
 			OR EXISTS (
 				SELECT 1 FROM task_execution_chats tec

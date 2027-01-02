@@ -2,17 +2,11 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import type { ChannelTask, TaskComment, TaskSwarmState } from "../../lib/api/channel-tasks";
+import type { ChannelTask, TaskComment } from "../../lib/api/channel-tasks";
+import type { SwarmInstance } from "../../lib/api/swarms";
 import { applyWorkspaceSync, workspaceSyncStore } from "../../lib/workspace-sync-store";
 import { applyGlobalTasks, resetChannelTasksStore } from "./channel-tasks-store";
 import { ChannelTaskDrawer } from "./ChannelTaskDrawer";
-
-import { ApiError } from "../../lib/api/request";
-import { AttentionPage } from "../attention/AttentionPage";
-import { applyInboxMentions, resetInboxMentionsStore } from "../attention/inbox-mentions-store";
-import { decisionTarget, taskInboxItems } from "../attention/task-inbox";
-import { parseChatRoute } from "../thread/route";
-import { routePath } from "../thread/hooks/use-thread-route";
 
 const mockPostTaskComment = vi.fn();
 const mockGetTaskSwarm = vi.fn();
@@ -81,6 +75,7 @@ function makeTask(overrides: Partial<ChannelTask> = {}): ChannelTask {
     assignee_id: "swarm-1",
     assignee_label: "Research Swarm",
     swarm_instance_slug: "research-swarm-1",
+    swarm_instance_id: "inst-1",
     claimed_by_user_id: null,
     claimed_by_profile_id: null,
     claimed_by_label: "",
@@ -97,21 +92,25 @@ function makeTask(overrides: Partial<ChannelTask> = {}): ChannelTask {
   } as ChannelTask;
 }
 
-const SWARM_STATE: TaskSwarmState = {
+const SWARM_STATE: SwarmInstance = {
+  id: "inst-1",
   task_id: "task-1",
+  slug: "research-swarm-1",
+  assigned: true,
   paused: false,
-  max_turns: 20,
   total_turns: 2,
+  total_peers: 2,
+  dormant_count: 0,
   dm_count: 0,
-  members: [
+  peers: [
     {
       id: "m-lead",
-      task_id: "task-1",
+      instance_id: "inst-1",
       profile_id: "prof-lead",
       profile_slug: "research-lead",
       profile_label: "Research Lead",
       handle: "research-lead-1",
-      role: "lead",
+      working: false,
       status: "idle",
       chat_id: "chat-lead",
       brief: "",
@@ -123,16 +122,15 @@ const SWARM_STATE: TaskSwarmState = {
       turn_count: 1,
       last_activity_at: "2026-01-01T18:04:00Z",
       created_at: "2026-01-01T18:00:00Z",
-      updated_at: "2026-01-01T18:04:00Z",
     },
     {
       id: "m-worker",
-      task_id: "task-1",
+      instance_id: "inst-1",
       profile_id: "prof-worker",
       profile_slug: "worker",
       profile_label: "Worker",
       handle: "worker-1",
-      role: "worker",
+      working: true,
       status: "working",
       chat_id: "chat-worker-1",
       brief: "",
@@ -144,9 +142,9 @@ const SWARM_STATE: TaskSwarmState = {
       turn_count: 1,
       last_activity_at: "2026-01-01T18:05:00Z",
       created_at: "2026-01-01T18:01:00Z",
-      updated_at: "2026-01-01T18:05:00Z",
     },
   ],
+  posts: [],
 };
 
 afterEach(() => {
@@ -154,7 +152,6 @@ afterEach(() => {
   resetChannelTasksStore();
   mockGetTaskSwarm.mockReset();
   mockPostTaskComment.mockReset();
-  resetInboxMentionsStore();
   mockListTaskComments.mockReset();
   mockGetBoard.mockReset().mockResolvedValue(null);
   mockListSwarms.mockReset().mockResolvedValue([]);
@@ -172,77 +169,6 @@ afterEach(() => {
 });
 
 describe("ChannelTaskDrawer", () => {
-  const question = {
-    assignment_id: "a1",
-    comment_id: "c1",
-    worker_handle: "worker-1",
-    body: "Should trials count?",
-    created_at: "2026-01-01T18:01:00Z",
-  };
-
-  it("routes each waiting assignment to its own question independently of Task status", () => {
-    const second = { ...question, assignment_id: "a2", comment_id: "c2" };
-    const task = makeTask({ open_decisions: [question, second] });
-    const rows = taskInboxItems(task);
-    expect(rows.map((row) => row.key)).toEqual(["decision:task-1:a1:c1", "decision:task-1:a2:c2"]);
-    const key = rows[1]!.key;
-    const route = parseChatRoute("/attention", "?filter=tasks");
-    const path = routePath({ ...route, attentionItemKey: key, hashTarget: decisionTarget(key) });
-    expect(path).toBe("/attention/decision%3Atask-1%3Aa2%3Ac2?filter=tasks#comment-c2");
-    const url = new URL(path, "https://example.test");
-    expect(parseChatRoute(url.pathname, url.search, url.hash)).toMatchObject({
-      attentionItemKey: key,
-      hashTarget: { kind: "comment", value: "c2" },
-    });
-    expect(taskInboxItems({ ...task, status: "blocked", open_decisions: [second] }).map((row) => row.key)).toEqual([
-      key,
-      "task:task-1",
-    ]);
-    expect(taskInboxItems({ ...task, open_decisions: [] })).toEqual([]);
-  });
-
-  it("keeps the decision draft and assignment on a concurrent answer and conflict", async () => {
-    const task = makeTask({ open_decisions: [question] });
-    mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
-    mockListTaskComments.mockResolvedValue([
-      {
-        id: question.comment_id,
-        task_id: task.id,
-        kind: "comment",
-        author_profile_id: "prof-worker",
-        author_label: "Worker",
-        sender_handle: question.worker_handle,
-        body: question.body,
-        created_at: question.created_at,
-      },
-    ]);
-    mockPostTaskComment.mockRejectedValue(new ApiError("conflict", "Already answered", 409));
-    applyGlobalTasks([task]);
-    applyInboxMentions([]);
-    const select = vi.fn();
-    const view = render(
-      <AttentionPage
-        selectedItemKey={taskInboxItems(task)[0]!.key}
-        onSelectItemKey={select}
-        onOpenChannel={vi.fn()}
-        onOpenChat={vi.fn()}
-      />,
-    );
-    fireEvent.click(await view.findByRole("button", { name: "Answer question" }));
-    const draft = view.getByLabelText("Add task comment") as HTMLTextAreaElement;
-    fireEvent.change(draft, { target: { value: "Exclude trials." } });
-    act(() => applyGlobalTasks([{ ...task, open_decisions: [] }]));
-    fireEvent.click(view.getByRole("button", { name: "Post comment" }));
-    await waitFor(() => {
-      expect(mockPostTaskComment).toHaveBeenCalledWith(task.id, "Exclude trials.", "c1", "a1");
-      expect(view.getByText("Answering @worker-1")).toBeTruthy();
-      expect(draft.value).toBe("Exclude trials.");
-    });
-    expect(select).not.toHaveBeenCalled();
-    fireEvent.click(view.getByRole("button", { name: "Cancel reply" }));
-    expect(select).toHaveBeenCalledWith(null, { replace: true });
-  });
-
   it("shows a loading spinner instead of 'Task not found.' while loaded is false", () => {
     const { queryByText } = render(
       <ChannelTaskDrawer taskId="task-missing" tasks={[]} loaded={false} onClose={() => {}} />,
@@ -251,15 +177,6 @@ describe("ChannelTaskDrawer", () => {
   });
 
   it("applies live task_detail swarm roster and comments over WS without refetching on tasksRevision", async () => {
-    workspaceSyncStore.set({
-      boards: null,
-      swarms: null,
-      teamExecutors: null,
-      profileMemory: {},
-      taskDetails: {},
-      taskDetailReconnectEpoch: 0,
-      boardStatuses: {},
-    });
     const task = makeTask();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     let resolveSeed!: (comments: TaskComment[]) => void;
@@ -276,10 +193,8 @@ describe("ChannelTaskDrawer", () => {
       expect(mockListTaskComments).toHaveBeenCalledTimes(1);
     });
 
-    // Simulate incoming WS channel_tasks frame bumping tasksRevision: must NOT refetch over HTTP.
     applyGlobalTasks([task]);
 
-    // Simulate live WS workspace_sync(task_detail) snapshot with a new comment.
     const liveComment: TaskComment = {
       id: "c-live-1",
       task_id: task.id,
@@ -294,7 +209,6 @@ describe("ChannelTaskDrawer", () => {
     applyWorkspaceSync("task_detail", task.id, {
       task_id: task.id,
       comments: [liveComment],
-      comments_with_dms: [liveComment],
       swarm: SWARM_STATE,
     });
 
@@ -307,17 +221,20 @@ describe("ChannelTaskDrawer", () => {
     expect(getByText("Pushed directly over WebSocket")).toBeTruthy();
   });
 
-  it("keeps swarm conversation messages out of card activity on initial load and live delivery", async () => {
+  it("keeps swarm conversation posts out of card activity on initial load and live delivery", async () => {
     const task = makeTask({ assignee_type: "swarm", assignee_id: "template", swarm_instance_slug: "review-1" });
-    const message = {
-      id: "peer",
-      task_id: task.id,
-      kind: "comment",
-      body: "Peer finding",
-      author_label: "Worker",
-      created_at: "2026-01-01T18:10:00Z",
+    const swarm: SwarmInstance = {
+      ...SWARM_STATE,
+      posts: [
+        {
+          id: 1,
+          author: "@worker-1",
+          sender_handle: "worker-1",
+          body: "Peer finding",
+          created_at: "2026-01-01T18:10:00Z",
+        },
+      ],
     };
-    const swarm = { ...SWARM_STATE, messages: [message] };
     mockGetTaskSwarm.mockResolvedValue(swarm);
     mockListTaskComments.mockResolvedValue([]);
     const view = render(<ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} />);
@@ -328,7 +245,7 @@ describe("ChannelTaskDrawer", () => {
     expect(view.queryByText("Peer finding")).toBeNull();
   });
 
-  it("omits privileged callout and resolves participant comment thread via swarm.members", async () => {
+  it("omits privileged callout and resolves participant comment thread via swarm.peers", async () => {
     const task = makeTask();
     const onOpenChat = vi.fn();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
@@ -340,7 +257,6 @@ describe("ChannelTaskDrawer", () => {
       author_profile_id: "prof-worker",
       author_label: "Worker",
       author_avatar_url: null,
-      sender_handle: "worker-1",
       body: "Worker progress update",
       created_at: "2026-01-01T18:05:00Z",
     };
@@ -424,19 +340,16 @@ describe("ChannelTaskDrawer", () => {
       fireEvent.mouseUp(document);
       expect(storageMap.get("guild.channel.taskPropertiesWidth")).toBe("388");
 
-      // Clamps to max 440px when dragged far left.
       fireEvent.mouseDown(separator, { clientX: 500 });
       fireEvent.mouseMove(document, { clientX: 100 });
       fireEvent.mouseUp(document);
       expect(storageMap.get("guild.channel.taskPropertiesWidth")).toBe("440");
 
-      // Clamps to min 240px when dragged far right.
       fireEvent.mouseDown(separator, { clientX: 100 });
       fireEvent.mouseMove(document, { clientX: 600 });
       fireEvent.mouseUp(document);
       expect(storageMap.get("guild.channel.taskPropertiesWidth")).toBe("240");
 
-      // ResizeHandle sits on the non-scrolling outer wrapper, sibling to the scrollable child.
       expect(separator.parentElement?.hasAttribute("data-scrollable")).toBe(false);
       expect(separator.parentElement?.querySelector("[data-scrollable]")).toBeTruthy();
     } finally {
@@ -447,15 +360,6 @@ describe("ChannelTaskDrawer", () => {
   });
 
   it("dispatches hashchange on permalink click and applies board/swarms snapshots on workspace_sync without refetching", async () => {
-    workspaceSyncStore.set({
-      boards: null,
-      swarms: null,
-      teamExecutors: null,
-      profileMemory: {},
-      taskDetails: {},
-      taskDetailReconnectEpoch: 0,
-      boardStatuses: {},
-    });
     const task = makeTask();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     const comment: TaskComment = {
@@ -507,7 +411,6 @@ describe("ChannelTaskDrawer", () => {
       ]);
       applyWorkspaceSync("swarms", undefined, []);
 
-      // Live workspace_sync pushes snapshots directly into the store without HTTP refetching.
       await waitFor(() => {
         expect(mockGetBoard).toHaveBeenCalledTimes(1);
         expect(mockListSwarms).toHaveBeenCalledTimes(1);

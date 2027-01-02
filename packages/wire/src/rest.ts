@@ -160,6 +160,8 @@ export interface SubagentNode {
   started_at?: string;
   finished_at?: string;
   created_at?: string;
+  total_children?: number;
+  hidden_completed_count?: number;
 }
 
 /** One org-scoped event row, as the `org_event` frame carries it. */
@@ -1354,6 +1356,7 @@ export interface ChannelTask {
   assignee_type: "member" | "profile" | "swarm" | null;
   assignee_id: string | null;
   assignee_label: string;
+  swarm_instance_id?: string | null;
   swarm_instance_slug?: string;
   claimed_by_type: "member" | "profile" | null;
   claimed_by_id: string | null;

@@ -323,6 +323,10 @@ pub struct SubagentNode {
     pub finished_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_children: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_completed_count: Option<u64>,
 }
 
 /// One org-scoped event row, as the `org_event` frame carries it.

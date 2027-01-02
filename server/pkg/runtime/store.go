@@ -1308,22 +1308,29 @@ func (s *Store) ReserveSubagentRun(
 			}
 		}
 
-		// Serialize native reservations with assignment and task settlement.
-		var swarmTask, swarmMember string
+		// Serialize native reservations with active swarm instance state.
+		var swarmInst, swarmPeer string
 		err := tx.QueryRow(ctx, `WITH RECURSIVE ancestors(chat_id) AS (
 				SELECT $1::uuid UNION SELECT r.parent_chat_id FROM subagent_runs r
-				JOIN ancestors a ON r.child_chat_id=a.chat_id WHERE r.org_id=$2
+				JOIN ancestors a ON r.child_chat_id = a.chat_id WHERE r.org_id = $2
 			)
-			SELECT t.id::text,m.id::text FROM channel_tasks t JOIN task_swarm_members m ON m.task_id=t.id
-			WHERE m.chat_id IN (SELECT chat_id FROM ancestors) AND m.org_id=$2 ORDER BY m.updated_at DESC LIMIT 1 FOR UPDATE OF t`, in.ParentChatID, in.OrgID).Scan(&swarmTask, &swarmMember)
+			SELECT i.id::text, p.id::text
+			FROM swarm_instances i
+			JOIN swarm_peers p ON p.instance_id = i.id
+			WHERE p.chat_id IN (SELECT chat_id FROM ancestors) AND i.org_id = $2
+			ORDER BY p.updated_at DESC LIMIT 1 FOR UPDATE OF i`, in.ParentChatID, in.OrgID).Scan(&swarmInst, &swarmPeer)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if swarmTask != "" {
+		if swarmInst != "" {
 			var active bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members m JOIN channel_tasks t ON t.id=m.task_id
-				WHERE m.id=$1 AND t.id=$2 AND m.status IN ('idle','working') AND NOT t.swarm_paused
-				AND t.deleted_at IS NULL)`, swarmMember, swarmTask).Scan(&active); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(
+				SELECT 1 FROM swarm_peers p
+				JOIN swarm_instances i ON i.id = p.instance_id
+				WHERE p.id = $1 AND i.id = $2
+				  AND p.status IN ('idle', 'working')
+				  AND NOT i.paused AND i.ended_at IS NULL
+			)`, swarmPeer, swarmInst).Scan(&active); err != nil {
 				return err
 			}
 			if !active {
@@ -1433,6 +1440,124 @@ func (s *Store) GetSubagentRun(ctx context.Context, id string) (*SubagentRunRow,
 		return nil, ErrNotFound("no such subagent run")
 	}
 	return r, err
+}
+
+const (
+	// DefaultCompletedSubagentWindow is the default number of recent terminal
+	// subagent runs returned alongside all active subagent runs.
+	DefaultCompletedSubagentWindow = 10
+	// MaxCompletedSubagentLimit bounds explicit page sizes on subagent listings.
+	MaxCompletedSubagentLimit = 200
+)
+
+// SubagentRunsPage holds all active subagent runs for a parent Thread plus a
+// bounded slice of recently finished runs and summary counts for on-demand expansion.
+type SubagentRunsPage struct {
+	Subagents            []SubagentRunRow `json:"subagents"`
+	ActiveCount          int              `json:"active_count"`
+	CompletedCount       int              `json:"completed_count"`
+	TotalCount           int              `json:"total_count"`
+	HiddenCompletedCount int              `json:"hidden_completed_count"`
+	HasMoreCompleted     bool             `json:"has_more_completed"`
+}
+
+// ListSubagentRunsByParentChatBounded returns all active (spawning, running,
+// waiting_approval) subagent runs plus the latest completedLimit terminal runs
+// (starting at completedOffset), or all terminal runs when includeAll is true.
+func (s *Store) ListSubagentRunsByParentChatBounded(
+	ctx context.Context,
+	parentChatID string,
+	completedLimit int,
+	completedOffset int,
+	includeAll bool,
+) (SubagentRunsPage, error) {
+	if completedLimit <= 0 {
+		completedLimit = DefaultCompletedSubagentWindow
+	}
+	if completedLimit > MaxCompletedSubagentLimit {
+		completedLimit = MaxCompletedSubagentLimit
+	}
+	if completedOffset < 0 {
+		completedOffset = 0
+	}
+
+	var page SubagentRunsPage
+	if err := s.pool.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE status IN ('spawning', 'running', 'waiting_approval'))::int,
+			COUNT(*) FILTER (WHERE status NOT IN ('spawning', 'running', 'waiting_approval'))::int,
+			COUNT(*)::int
+		FROM subagent_runs
+		WHERE parent_chat_id = $1::uuid`,
+		parentChatID,
+	).Scan(&page.ActiveCount, &page.CompletedCount, &page.TotalCount); err != nil {
+		return SubagentRunsPage{}, err
+	}
+
+	activeRows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT %s FROM subagent_runs
+		WHERE parent_chat_id = $1::uuid
+		  AND status IN ('spawning', 'running', 'waiting_approval')
+		ORDER BY created_at DESC`, subagentRunSelectCols), parentChatID)
+	if err != nil {
+		return SubagentRunsPage{}, err
+	}
+	defer activeRows.Close()
+
+	out := make([]SubagentRunRow, 0, page.ActiveCount+completedLimit)
+	for activeRows.Next() {
+		r, err := scanSubagentRunRow(activeRows)
+		if err != nil {
+			return SubagentRunsPage{}, err
+		}
+		out = append(out, *r)
+	}
+	if err := activeRows.Err(); err != nil {
+		return SubagentRunsPage{}, err
+	}
+
+	var termRows pgx.Rows
+	if includeAll {
+		termRows, err = s.pool.Query(ctx, fmt.Sprintf(`
+			SELECT %s FROM subagent_runs
+			WHERE parent_chat_id = $1::uuid
+			  AND status NOT IN ('spawning', 'running', 'waiting_approval')
+			ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC`, subagentRunSelectCols), parentChatID)
+	} else {
+		termRows, err = s.pool.Query(ctx, fmt.Sprintf(`
+			SELECT %s FROM subagent_runs
+			WHERE parent_chat_id = $1::uuid
+			  AND status NOT IN ('spawning', 'running', 'waiting_approval')
+			ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC
+			LIMIT $2 OFFSET $3`, subagentRunSelectCols), parentChatID, completedLimit, completedOffset)
+	}
+	if err != nil {
+		return SubagentRunsPage{}, err
+	}
+	defer termRows.Close()
+
+	returnedTerminal := 0
+	for termRows.Next() {
+		r, err := scanSubagentRunRow(termRows)
+		if err != nil {
+			return SubagentRunsPage{}, err
+		}
+		out = append(out, *r)
+		returnedTerminal++
+	}
+	if err := termRows.Err(); err != nil {
+		return SubagentRunsPage{}, err
+	}
+
+	page.Subagents = out
+	if !includeAll {
+		shown := completedOffset + returnedTerminal
+		if page.CompletedCount > shown {
+			page.HiddenCompletedCount = page.CompletedCount - shown
+			page.HasMoreCompleted = true
+		}
+	}
+	return page, nil
 }
 
 // ListSubagentRunsByParentChat returns all subagent runs scoped to parentChatID ordered newest first.

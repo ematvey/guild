@@ -28,15 +28,6 @@ const (
 // or fails an optimistic claim_version check.
 var ErrTaskAlreadyClaimed = errConflict("task_already_claimed", "task is already claimed or not queued")
 
-// TaskDecision links an unanswered public question to its active assignment.
-type TaskDecision struct {
-	AssignmentID string    `json:"assignment_id"`
-	CommentID    string    `json:"comment_id"`
-	WorkerHandle string    `json:"worker_handle"`
-	Body         string    `json:"body"`
-	CreatedAt    time.Time `json:"created_at"`
-}
-
 // ChannelTask is the wire representation of a first-class Task that may optionally link
 // to a Channel, a Project, both, or neither (standalone).
 type ChannelTask struct {
@@ -69,13 +60,13 @@ type ChannelTask struct {
 	SourceMessageID      *string        `json:"source_message_id"`
 	ChatID               *string        `json:"chat_id"`
 	ChatTitle            string         `json:"chat_title,omitempty"`
-	SwarmTotal           int            `json:"swarm_total"`
-	SwarmWorking         int            `json:"swarm_working"`
-	SwarmPaused          int            `json:"swarm_paused"`
-	SwarmFailed          int            `json:"swarm_failed"`
-	UnreadMentions       []TaskMention  `json:"unread_mentions,omitempty"`
-	OpenDecisions        []TaskDecision `json:"open_decisions,omitempty"`
-	SwarmInstanceSlug    string         `json:"swarm_instance_slug"`
+	SwarmTotal           int           `json:"swarm_total"`
+	SwarmWorking         int           `json:"swarm_working"`
+	SwarmPaused          int           `json:"swarm_paused"`
+	SwarmFailed          int           `json:"swarm_failed"`
+	UnreadMentions       []TaskMention `json:"unread_mentions,omitempty"`
+	SwarmInstanceID      *string       `json:"swarm_instance_id,omitempty"`
+	SwarmInstanceSlug    string        `json:"swarm_instance_slug"`
 	Position             float64        `json:"position"`
 	CreatedByUserID      *string        `json:"created_by_user_id"`
 	CreatedByLabel       string         `json:"created_by_label"`
@@ -226,20 +217,11 @@ const channelTaskColumns = `
 	source_message_id::text,
 	chat_id::text,
 	COALESCE((SELECT title FROM chats WHERE id = channel_tasks.chat_id), ''),
-	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status <> 'removed'), 0),
-	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status = 'working'), 0),
-	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status = 'paused'), 0),
-	COALESCE((SELECT count(*)::int FROM task_swarm_members WHERE task_id = channel_tasks.id AND status = 'failed'), 0),
-	(SELECT jsonb_agg(jsonb_build_object(
-		'assignment_id', d.id, 'comment_id', q.id, 'worker_handle', m.handle,
-		'body', q.body, 'created_at', q.created_at
-	) ORDER BY q.created_at, q.id)
-	FROM task_swarm_members m
-	JOIN swarm_delegations d ON d.worker_id=m.id AND d.task_id=m.task_id AND d.org_id=m.org_id
-	JOIN channel_task_comments q ON q.id=d.question_id AND q.task_id=d.task_id AND q.org_id=d.org_id
-	WHERE m.task_id=channel_tasks.id AND m.org_id=channel_tasks.org_id
-	  AND d.outcome IS NULL AND d.answer_id IS NULL
-	  AND q.recipient_member_id IS NULL AND COALESCE(q.recipient_handle, '')=''),
+	COALESCE((SELECT count(*)::int FROM swarm_peers sp WHERE sp.instance_id = channel_tasks.swarm_instance_id), 0),
+	COALESCE((SELECT count(*)::int FROM swarm_peers sp WHERE sp.instance_id = channel_tasks.swarm_instance_id AND sp.status = 'working'), 0),
+	COALESCE((SELECT CASE WHEN si.paused THEN GREATEST((SELECT count(*)::int FROM swarm_peers sp WHERE sp.instance_id = si.id), 1) ELSE (SELECT count(*)::int FROM swarm_peers sp WHERE sp.instance_id = si.id AND sp.status = 'paused') END FROM swarm_instances si WHERE si.id = channel_tasks.swarm_instance_id), 0),
+	COALESCE((SELECT count(*)::int FROM swarm_peers sp WHERE sp.instance_id = channel_tasks.swarm_instance_id AND sp.status = 'failed'), 0),
+	swarm_instance_id::text,
 	COALESCE(swarm_instance_slug, ''),
 	position,
 	created_by_user_id::text,
@@ -280,7 +262,7 @@ func scanChannelTask(row pgx.Row) (ChannelTask, error) {
 		&t.SwarmWorking,
 		&t.SwarmPaused,
 		&t.SwarmFailed,
-		&t.OpenDecisions,
+		&t.SwarmInstanceID,
 		&t.SwarmInstanceSlug,
 		&t.Position,
 		&t.CreatedByUserID,
@@ -288,10 +270,6 @@ func scanChannelTask(row pgx.Row) (ChannelTask, error) {
 		&t.CreatedAt,
 		&t.UpdatedAt,
 	)
-	for i := range t.OpenDecisions {
-		q := &t.OpenDecisions[i]
-		q.Body = strings.TrimPrefix(q.Body, decisionPrefix)
-	}
 	return t, err
 }
 
@@ -310,7 +288,7 @@ func derefStr(p *string) string {
 	return *p
 }
 
-func notifyTasksChanged(ctx context.Context, tx pgx.Tx, orgID string, channelID, projectID *string, taskID string) error {
+func notifyTasksChanged(ctx context.Context, tx db.Querier, orgID string, channelID, projectID *string, taskID string) error {
 	raw, _ := json.Marshal(map[string]any{
 		"org_id":     orgID,
 		"channel_id": derefStr(channelID),
@@ -379,10 +357,11 @@ func validateChatLinkAccess(ctx context.Context, q taskQuerier, orgID, userID st
 					  AND ($3::uuid IS NULL OR ct.id <> $3::uuid)
 				)
 				OR EXISTS (
-					SELECT 1 FROM task_swarm_members tsm
-					WHERE tsm.org_id = $2::uuid
-					  AND tsm.chat_id IN (SELECT id FROM ancestry)
-					  AND ($3::uuid IS NULL OR tsm.task_id <> $3::uuid)
+					SELECT 1 FROM swarm_peers sp
+					JOIN swarm_instances si ON si.id = sp.instance_id
+					WHERE si.org_id = $2::uuid
+					  AND sp.chat_id IN (SELECT id FROM ancestry)
+					  AND ($3::uuid IS NULL OR si.task_id IS DISTINCT FROM $3::uuid)
 				)
 				OR EXISTS (
 					SELECT 1 FROM task_execution_chats tec
@@ -562,7 +541,7 @@ func (s *Store) LookupProfile(ctx context.Context, orgID, profileID, profileSlug
 // Only actionable questions belong in the Member's Inbox. The public
 // discussion remains readable under the Task's ordinary read permission.
 func (s *Store) scopeDecisions(ctx context.Context, orgID, userID string, isAdmin bool, t *ChannelTask) error {
-	if t.OwnerUserID != nil && !t.OwnerUnavailable && (len(t.OpenDecisions) > 0 || t.Status == "blocked") {
+	if t.OwnerUserID != nil && !t.OwnerUnavailable && t.Status == "blocked" {
 		if err := s.checkResponsibleMember(ctx, orgID, *t.OwnerUserID, t); err != nil {
 			if !responsibilityDenied(err) {
 				return err
@@ -578,16 +557,7 @@ func (s *Store) scopeDecisions(ctx context.Context, orgID, userID string, isAdmi
 			t.ReviewerUnavailable = true
 		}
 	}
-	if len(t.OpenDecisions) == 0 {
-		return nil
-	}
-	err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, t)
-	var denied *APIError
-	if errors.As(err, &denied) && denied.Status >= 400 && denied.Status < 500 {
-		t.OpenDecisions = nil
-		return nil
-	}
-	return err
+	return nil
 }
 
 // ListVisibleTasks returns all non-deleted tasks in orgID matching filter that the caller can read.
@@ -1290,7 +1260,9 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 		}
 		if derefStr(existing.AssigneeType) != derefStr(newAssigneeType) || derefStr(existing.AssigneeID) != derefStr(newAssigneeID) {
 			var swarmRunning bool
-			_ = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_swarm_members WHERE task_id = $1::uuid AND status = 'working')`, taskID).Scan(&swarmRunning)
+			if existing.SwarmInstanceID != nil && crypto.IsUUID(*existing.SwarmInstanceID) {
+				_ = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM swarm_peers WHERE instance_id = $1::uuid AND status = 'working')`, *existing.SwarmInstanceID).Scan(&swarmRunning)
+			}
 			if swarmRunning {
 				return nil, errConflict("swarm_running", "cannot reassign while swarm is running")
 			}
@@ -1525,11 +1497,52 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 					return errBadRequest("Change the reviewer separately from the review")
 				}
 			}
-			if patch.ReviewAction != "" || target == "done" {
-				if err := checkSteeringReview(ctx, tx, orgID, taskID, userID, patch); err != nil {
+			if patch.ReviewAction != "" {
+				label := "Approved"
+				if patch.ReviewAction == "request_changes" {
+					label = "Changes requested"
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO channel_task_comments(id,org_id,task_id,kind,author_user_id,author_label,body)
+					SELECT gen_random_uuid(),org_id,$1,'comment',id,coalesce(nullif(display_name,''),email),$4
+					FROM users WHERE org_id=$2 AND id=$3`,
+					taskID, orgID, userID, strings.TrimSpace("**"+label+"**\n"+patch.ReviewFeedback),
+				); err != nil {
 					return err
 				}
 			}
+		}
+		if resetSwarmBinding && existing.SwarmInstanceID != nil && crypto.IsUUID(*existing.SwarmInstanceID) {
+			if _, histErr := tx.Exec(ctx,
+				`INSERT INTO task_execution_chats (org_id, task_id, chat_id)
+				 SELECT $1::uuid, $2::uuid, chat_id
+				 FROM swarm_peers
+				 WHERE instance_id = $3::uuid AND chat_id IS NOT NULL
+				 ON CONFLICT (task_id, chat_id) DO NOTHING`,
+				orgID, taskID, *existing.SwarmInstanceID,
+			); histErr != nil {
+				return histErr
+			}
+			tRows, tErr := tx.Query(ctx,
+				`SELECT tc.chat_id::text, tc.id::text
+				 FROM turn_commands tc
+				 WHERE tc.org_id = $1::uuid
+				   AND tc.status IN ('pending', 'submitted', 'running') AND tc.finished_at IS NULL
+				   AND tc.chat_id IN (
+				     SELECT chat_id FROM swarm_peers
+				     WHERE instance_id = $2::uuid AND chat_id IS NOT NULL
+				   )`,
+				orgID, *existing.SwarmInstanceID,
+			)
+			if tErr != nil {
+				return tErr
+			}
+			for tRows.Next() {
+				var cid, tid string
+				if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+					retiredCancelTargets = append(retiredCancelTargets, retiredTurnTarget{chatID: cid, turnID: tid})
+				}
+			}
+			tRows.Close()
 		}
 		t, err := scanChannelTask(tx.QueryRow(ctx,
 			`UPDATE channel_tasks
@@ -1599,56 +1612,6 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 				orgID, t.ID, *existing.ChatID,
 			); histErr != nil {
 				return histErr
-			}
-		}
-		if resetSwarmBinding {
-			if _, histErr := tx.Exec(ctx,
-				`INSERT INTO task_execution_chats (org_id, task_id, chat_id)
-				 SELECT org_id, task_id, chat_id
-				 FROM task_swarm_members
-				 WHERE org_id = $1 AND task_id = $2 AND chat_id IS NOT NULL
-				 ON CONFLICT (task_id, chat_id) DO NOTHING`,
-				orgID, t.ID,
-			); histErr != nil {
-				return histErr
-			}
-			tRows, tErr := tx.Query(ctx,
-				`SELECT tc.chat_id::text, tc.id::text
-				 FROM turn_commands tc
-				 WHERE tc.org_id = $1::uuid
-				   AND tc.status IN ('pending', 'submitted', 'running') AND tc.finished_at IS NULL
-				   AND tc.chat_id IN (
-				     SELECT chat_id FROM task_swarm_members
-				     WHERE org_id = $1::uuid AND task_id = $2::uuid AND chat_id IS NOT NULL
-				   )
-				   AND (
-				     tc.request->'metadata'->>'task_id' = $2::text
-				     OR (
-				       COALESCE(tc.request->'metadata'->>'task_id', '') = ''
-				       AND NOT EXISTS (
-				         SELECT 1 FROM task_swarm_members other
-				         WHERE other.org_id = $1::uuid AND other.chat_id = tc.chat_id AND other.task_id <> $2::uuid
-				       )
-				     )
-				   )`,
-				orgID, t.ID,
-			)
-			if tErr != nil {
-				return tErr
-			}
-			for tRows.Next() {
-				var cid, tid string
-				if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
-					retiredCancelTargets = append(retiredCancelTargets, retiredTurnTarget{chatID: cid, turnID: tid})
-				}
-			}
-			tRows.Close()
-			if _, delErr := tx.Exec(ctx,
-				`DELETE FROM task_swarm_members
-				 WHERE org_id = $1 AND task_id = $2`,
-				orgID, t.ID,
-			); delErr != nil {
-				return delErr
 			}
 		}
 		recordEventTx := func(body string) error {
@@ -1900,7 +1863,27 @@ func (s *Store) DeleteTaskByID(ctx context.Context, orgID, userID string, isAdmi
 	if err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, &existing); err != nil {
 		return err
 	}
+	var cancelTargets []turnCancelTarget
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if existing.SwarmInstanceID != nil && crypto.IsUUID(*existing.SwarmInstanceID) {
+			tRows, tErr := tx.Query(ctx, `
+				SELECT tc.chat_id::text, tc.id::text
+				FROM turn_commands tc
+				WHERE tc.org_id = $1::uuid
+				  AND tc.status IN ('pending', 'submitted', 'running') AND tc.finished_at IS NULL
+				  AND tc.chat_id IN (SELECT chat_id FROM swarm_peers WHERE instance_id = $2::uuid AND chat_id IS NOT NULL)`,
+				orgID, *existing.SwarmInstanceID,
+			)
+			if tErr == nil {
+				for tRows.Next() {
+					var cid, tid string
+					if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+						cancelTargets = append(cancelTargets, turnCancelTarget{chatID: cid, turnID: tid})
+					}
+				}
+				tRows.Close()
+			}
+		}
 		tag, err := tx.Exec(ctx,
 			`UPDATE channel_tasks
 			 SET deleted_at = now(), updated_at = now()
@@ -1915,8 +1898,8 @@ func (s *Store) DeleteTaskByID(ctx context.Context, orgID, userID string, isAdmi
 		}
 		return notifyTasksChanged(ctx, tx, orgID, existing.ChannelID, existing.ProjectID, taskID)
 	})
-	if err == nil {
-		s.cancelSwarmMemberRuns(orgID, taskID)
+	if err == nil && len(cancelTargets) > 0 {
+		s.cancelTurnTargets(orgID, cancelTargets)
 	}
 	return err
 }
@@ -1926,7 +1909,29 @@ func (s *Store) DeleteTask(ctx context.Context, orgID, userID string, isAdmin bo
 	if err := s.CheckPostPermission(ctx, orgID, userID, isAdmin, channelID); err != nil {
 		return err
 	}
+	var cancelTargets []turnCancelTarget
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var swarmInstID *string
+		_ = tx.QueryRow(ctx, `SELECT swarm_instance_id::text FROM channel_tasks WHERE id = $1 AND org_id = $2 AND channel_id = $3 AND deleted_at IS NULL`, taskID, orgID, channelID).Scan(&swarmInstID)
+		if swarmInstID != nil && crypto.IsUUID(*swarmInstID) {
+			tRows, tErr := tx.Query(ctx, `
+				SELECT tc.chat_id::text, tc.id::text
+				FROM turn_commands tc
+				WHERE tc.org_id = $1::uuid
+				  AND tc.status IN ('pending', 'submitted', 'running') AND tc.finished_at IS NULL
+				  AND tc.chat_id IN (SELECT chat_id FROM swarm_peers WHERE instance_id = $2::uuid AND chat_id IS NOT NULL)`,
+				orgID, *swarmInstID,
+			)
+			if tErr == nil {
+				for tRows.Next() {
+					var cid, tid string
+					if sErr := tRows.Scan(&cid, &tid); sErr == nil && crypto.IsUUID(cid) && crypto.IsUUID(tid) {
+						cancelTargets = append(cancelTargets, turnCancelTarget{chatID: cid, turnID: tid})
+					}
+				}
+				tRows.Close()
+			}
+		}
 		var projectID *string
 		err := tx.QueryRow(ctx,
 			`UPDATE channel_tasks
@@ -1943,8 +1948,8 @@ func (s *Store) DeleteTask(ctx context.Context, orgID, userID string, isAdmin bo
 		}
 		return notifyTasksChanged(ctx, tx, orgID, &channelID, projectID, taskID)
 	})
-	if err == nil {
-		s.cancelSwarmMemberRuns(orgID, taskID)
+	if err == nil && len(cancelTargets) > 0 {
+		s.cancelTurnTargets(orgID, cancelTargets)
 	}
 	return err
 }

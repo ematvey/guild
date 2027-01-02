@@ -49,7 +49,7 @@ func (s *SwarmWorkspace) Channel(ctx context.Context, org, user, chat, profile, 
 			if err != nil {
 				return err
 			}
-			return notifySwarmWorkspace(ctx, tx, org, instance)
+			return notifySwarmInstanceChanged(ctx, tx, org, instance)
 		case "subscribe", "unsubscribe":
 			return tx.QueryRow(ctx, `INSERT INTO swarm_subscriptions(instance_id,chat_id,topic,subscribed)
  VALUES($1,$2,$3,$4) ON CONFLICT(instance_id,chat_id,topic) DO UPDATE SET subscribed=excluded.subscribed
