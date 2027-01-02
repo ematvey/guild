@@ -146,9 +146,10 @@ func (d *AgentDispatcher) DeliverLivePeerPost(ctx context.Context, orgID, instan
 				      WHEN EXISTS (
 				        SELECT 1 FROM swarm_posts m
 				        WHERE m.instance_id = $1 AND m.topic = '' AND m.id > $3
+				          AND m.sender_handle <> $2
 				          AND (
 				            m.recipient_handle = $2
-				            OR (m.recipient_handle = '' AND ($2 = ANY(m.addressed_handles) OR (m.sender_handle = '' AND COALESCE(cardinality(m.addressed_handles), 0) = 0)))
+				            OR (m.recipient_handle = '' AND ($2 = ANY(m.addressed_handles) OR COALESCE(cardinality(m.addressed_handles), 0) = 0))
 				          )
 				      ) THEN pending_by
 				      ELSE NULL
