@@ -24,6 +24,8 @@ func (d *AgentDispatcher) WithPeerDelivery(send func(context.Context, string, st
 	return d
 }
 
+var swarmLogSanitizer = strings.NewReplacer("\r", "", "\n", " ")
+
 // RunPendingPeers wakes all non-running, non-paused, non-retired peers with pending work on instanceID.
 func (d *AgentDispatcher) RunPendingPeers(orgID, instanceID string) {
 	if d == nil || d.store == nil || d.runner == nil || !crypto.IsUUID(instanceID) {
@@ -41,7 +43,7 @@ func (d *AgentDispatcher) RunPendingPeers(orgID, instanceID string) {
 		instanceID, orgID,
 	)
 	if err != nil {
-		d.logger.Error("swarm pending peers", "instance_id", instanceID, "err", err)
+		d.logger.Error("swarm pending peers", "instance_id", swarmLogSanitizer.Replace(instanceID), "err", err)
 		return
 	}
 	peerIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -438,7 +440,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, peerID string) {
 	})
 	if err != nil {
 		if err != pgx.ErrNoRows {
-			d.logger.Warn("claim swarm peer", "instance_id", instanceID, "peer_id", peerID, "err", err)
+			d.logger.Warn("claim swarm peer", "instance_id", swarmLogSanitizer.Replace(instanceID), "peer_id", swarmLogSanitizer.Replace(peerID), "err", err)
 		}
 		return
 	}
@@ -567,7 +569,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, peerID string) {
 		return notifySwarmInstanceChanged(ctx, tx, orgID, instanceID)
 	})
 	if err != nil {
-		d.logger.Error("complete swarm peer", "instance_id", instanceID, "peer_id", peerID, "err", err)
+		d.logger.Error("complete swarm peer", "instance_id", swarmLogSanitizer.Replace(instanceID), "peer_id", swarmLogSanitizer.Replace(peerID), "err", err)
 		return
 	}
 	if posted != nil {
