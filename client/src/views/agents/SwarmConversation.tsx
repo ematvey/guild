@@ -275,6 +275,7 @@ export function SwarmConversation({
   }
 
   const title = instance?.slug ?? task?.swarm_instance_slug ?? swarm?.label;
+  const isPersonal = Boolean(swarm?.personal || instance?.personal);
   const active = Boolean(instance);
 
   const chatPane = (
@@ -287,7 +288,10 @@ export function SwarmConversation({
       {!active && (
         <div className="space-y-2">
           <h2 className="text-base font-semibold">Start swarm</h2>
-          <p className="text-sm text-muted-foreground">{swarm?.participants.map((p) => p.label).join(" · ")}</p>
+          <p className="text-sm text-muted-foreground">
+            {isPersonal ? "Personal · " : ""}
+            {swarm?.participants.map((p) => p.label).join(" · ")}
+          </p>
         </div>
       )}
       {posts.map((p) => (
@@ -461,6 +465,7 @@ export function SwarmConversation({
         <FadeText className="min-w-0 flex-1 font-medium" title={title}>
           {title}
         </FadeText>
+        {isPersonal && <span className="shrink-0 px-1 text-xs text-muted-foreground">Personal</span>}
         {linked && (
           <Button
             variant="ghost"

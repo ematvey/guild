@@ -1128,7 +1128,7 @@ export function AgentsWorkspacePage({
         swarm={team}
         instance={active?.instance}
         onChat={onOpenChat}
-        onEdit={isAdmin ? () => handleSelectSwarm(team.id) : undefined}
+        onEdit={isAdmin || team.personal ? () => handleSelectSwarm(team.id) : undefined}
         onBack={() => handleSelectSwarm(null)}
         onStarted={(id) => handleSelectSwarm("run:" + id)}
         onTask={onOpenTask}
@@ -1355,19 +1355,17 @@ export function AgentsWorkspacePage({
             <div className="flex items-center justify-between gap-2 px-4 py-2.5">
               <div className="flex items-center gap-1.5">
                 <h2 className="text-xs font-semibold text-muted-foreground">Swarm templates</h2>
-                {isAdmin && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label="New swarm template"
-                    title="New swarm template"
-                    onClick={() => handleSelectSwarm("new")}
-                    className="size-6 text-muted-foreground hover:text-foreground"
-                  >
-                    <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="New swarm template"
+                  title="New swarm template"
+                  onClick={() => handleSelectSwarm("new")}
+                  className="size-6 text-muted-foreground hover:text-foreground"
+                >
+                  <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                </Button>
               </div>
               {swarms.length > 0 && (
                 <span className="text-xs text-muted-foreground/70 tabular-nums">{swarms.length}</span>
@@ -1377,19 +1375,19 @@ export function AgentsWorkspacePage({
             {swarms.length === 0 ? (
               swarmsLoaded && (
                 <div className="flex flex-col items-start gap-1.5 px-4 pb-6 pt-1">
-                  <p className="text-xs text-muted-foreground">Choose agents to work together on a shared task.</p>
-                  {isAdmin && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => handleSelectSwarm("new")}
-                      className="-ml-2 h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-                    >
-                      <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
-                      New swarm template
-                    </Button>
-                  )}
+                  <p className="text-xs text-muted-foreground">
+                    Choose agents to work together on a shared or personal task.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleSelectSwarm("new")}
+                    className="-ml-2 h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    <Icon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                    New swarm template
+                  </Button>
                 </div>
               )
             ) : (
@@ -1427,7 +1425,7 @@ export function AgentsWorkspacePage({
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground/80">
                           <span className="tabular-nums">
-                            {s.team_name || "Select team"} · {participantCount}{" "}
+                            {s.personal ? "Personal" : s.team_name || "Select team"} · {participantCount}{" "}
                             {participantCount === 1 ? "participant" : "participants"}
                           </span>
                         </div>

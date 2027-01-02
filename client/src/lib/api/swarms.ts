@@ -33,6 +33,8 @@ export interface SwarmProfileSummary {
 export interface AgentSwarm {
   team_id: string;
   team_name: string;
+  owner_user_id?: string;
+  personal?: boolean;
   instances?: SwarmInstance[];
   can_start?: boolean;
   id: string;
@@ -50,7 +52,8 @@ export interface AgentSwarm {
 }
 
 export interface CreateAgentSwarmInput {
-  team_id: string;
+  team_id?: string;
+  personal?: boolean;
   slug?: string;
   label: string;
   description?: string;
@@ -150,6 +153,8 @@ export interface SwarmInstance {
   org_id?: string;
   swarm_id?: string;
   team_id?: string;
+  owner_user_id?: string;
+  personal?: boolean;
   slug: string;
   task_id?: string;
   assigned?: boolean;

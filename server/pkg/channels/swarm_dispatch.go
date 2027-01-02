@@ -295,17 +295,17 @@ func (d *AgentDispatcher) loadLinkedTaskContext(ctx context.Context, orgID, call
 func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 	ctx := context.Background()
 	var (
-		peerID, caller, profileID, slug, instructions, pool, chat, teamID, taskID, brief, modelOverride, pendingNote, instanceSlug string
-		assigned, callerIsAdmin, initial                                                                                           bool
-		turnCount                                                                                                                  int
-		seq                                                                                                                        int64
-		updates                                                                                                                    []SwarmPost
+		peerID, caller, profileID, slug, instructions, pool, chat, teamID, ownerUserID, taskID, brief, modelOverride, pendingNote, instanceSlug string
+		assigned, callerIsAdmin, initial                                                                                                        bool
+		turnCount                                                                                                                               int
+		seq                                                                                                                                     int64
+		updates                                                                                                                                 []SwarmPost
 	)
 	err := db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			SELECT p.id::text, p.pending_by::text, p.pending_is_admin, p.profile_id::text, f.slug,
 			       i.instructions, i.machine_pool, COALESCE(p.chat_id::text, ''), COALESCE(i.team_id::text, ''),
-			       COALESCE(i.task_id::text, ''), i.assigned, i.slug,
+			       COALESCE(i.owner_user_id::text, ''), COALESCE(i.task_id::text, ''), i.assigned, i.slug,
 			       COALESCE(p.brief, ''), COALESCE(p.model_override, ''), COALESCE(p.pending_note, ''),
 			       p.turn_count + 1,
 			       COALESCE((SELECT json_agg(json_build_object(
@@ -334,7 +334,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 		).Scan(
 			&peerID, &caller, &callerIsAdmin, &profileID, &slug,
 			&instructions, &pool, &chat, &teamID,
-			&taskID, &assigned, &instanceSlug,
+			&ownerUserID, &taskID, &assigned, &instanceSlug,
 			&brief, &modelOverride, &pendingNote,
 			&turnCount, &updates, &seq, &initial,
 		)
@@ -407,6 +407,8 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 	canExecute := false
 	if assigned {
 		canExecute = taskCtx != nil && d.store.CanUserAccessProfile(ctx, orgID, caller, callerIsAdmin, profileID, "") == nil
+	} else if ownerUserID != "" {
+		canExecute = ownerUserID == caller && d.store.CanUserAccessProfile(ctx, orgID, caller, callerIsAdmin, profileID, "") == nil
 	} else {
 		canExecute = d.store.inTeam(ctx, orgID, caller, teamID) && d.store.CanUserAccessProfile(ctx, orgID, caller, callerIsAdmin, profileID, "") == nil
 	}

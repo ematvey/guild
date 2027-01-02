@@ -929,6 +929,12 @@ func (s *Store) CreateTask(ctx context.Context, orgID, userID string, isAdmin bo
 		if err != nil {
 			return nil, err
 		}
+		if resolvedSwarm.Personal {
+			if resolvedSwarm.OwnerUserID != userID {
+				return nil, errNotFound("swarm not found")
+			}
+			return nil, errBadRequest("Personal swarms cannot be assigned to tasks.")
+		}
 		if !isAdmin && resolvedSwarm.TeamID != "" && !s.inTeam(ctx, orgID, userID, resolvedSwarm.TeamID) {
 			return nil, errForbidden("Swarm team membership required.")
 		}
@@ -1336,6 +1342,12 @@ func (s *Store) updateTaskInternal(ctx context.Context, orgID, userID string, is
 			}
 			if err != nil {
 				return nil, err
+			}
+			if resolvedSwarm.Personal {
+				if resolvedSwarm.OwnerUserID != userID {
+					return nil, errNotFound("swarm not found")
+				}
+				return nil, errBadRequest("Personal swarms cannot be assigned to tasks.")
 			}
 			if !isAdmin && resolvedSwarm.TeamID != "" && !s.inTeam(ctx, orgID, userID, resolvedSwarm.TeamID) {
 				return nil, errForbidden("Swarm team membership required.")

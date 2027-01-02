@@ -15,25 +15,8 @@ import {
   type RefObject,
 } from "react";
 import type { Components } from "react-markdown";
-import {
-  Activity01Icon,
-  BubbleChatIcon,
-  Calendar03Icon,
-  DashboardSquare01Icon,
-  File01Icon,
-  Folder01Icon,
-  HashtagIcon,
-  InboxIcon,
-  KanbanIcon,
-  Layers01Icon,
-  LockIcon,
-  PackageIcon,
-  Plug01Icon,
-  Robot01Icon,
-  Settings01Icon,
-  Task01Icon,
-} from "@hugeicons/core-free-icons";
-import { Icon, type IconData } from "@guild/ui/components/icon";
+import { Folder01Icon, HashtagIcon, Layers01Icon, LockIcon, Robot01Icon, Task01Icon } from "@hugeicons/core-free-icons";
+import { Icon } from "@guild/ui/components/icon";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -45,11 +28,16 @@ import {
   CHAT_MD_PLUGINS,
   INLINE_ENTITY_ICON_CLASS,
   INLINE_ENTITY_LINK_CLASS,
+  INTERNAL_GUILD_LINK_ICONS,
   MessageMarkdown,
   mdComponents,
   navigateInternalGuildPath,
-  parseInternalGuildPath,
+  parseInternalGuildLink,
+  type InternalGuildLink,
+  type InternalGuildLinkKind,
 } from "../markdown";
+
+export { parseInternalGuildLink, type InternalGuildLink, type InternalGuildLinkKind };
 import { useSpaces } from "../spaces/spaces-store";
 import { projectsStore } from "../thread/chat-stores";
 import { isImeEnter } from "../thread/route";
@@ -157,9 +145,9 @@ export function memberMentionHandle(member: Pick<ChannelMember, "id" | "label" |
   return local || member.id;
 }
 
-/** Escapes brackets in a Markdown link label so `[label](url)` stays valid. */
+/** Escapes backslashes and brackets in a Markdown link label so `[label](url)` stays valid. */
 function escapeMarkdownLabel(label: string): string {
-  return label.replace(/[\[\]]/g, "\\$&");
+  return label.replace(/[\\[\]]/g, "\\$&");
 }
 
 /** Performs an in-app SPA navigation by updating history and notifying the route hook. */
@@ -834,120 +822,6 @@ function remarkChannelEntities() {
 
 const CHANNEL_MD_PLUGINS = [...CHAT_MD_PLUGINS, remarkChannelEntities];
 
-export type InternalGuildLinkKind =
-  | "project"
-  | "space"
-  | "space_doc"
-  | "channel"
-  | "app"
-  | "task"
-  | "board"
-  | "thread"
-  | "agent"
-  | "skill"
-  | "routine"
-  | "attention"
-  | "connection"
-  | "activity"
-  | "settings";
-
-export interface InternalGuildLink {
-  path: string;
-  kind: InternalGuildLinkKind;
-}
-
-const SPACE_DOC_RE = /^\/spaces\/[^/]+\/doc\/[^/]+\/?$/i;
-const PROJECT_DOC_RE = /^\/project\/[^/]+\/workspace\/doc\/[^/]+\/?$/i;
-const SPACE_RE = /^\/spaces(?:\/.*)?$/i;
-const PROJECT_RE = /^\/project\/[^/]+(?:\/.*)?$/i;
-const PROJECTS_RE = /^\/projects(?:\/.*)?$/i;
-const CHANNEL_RE = /^\/channels(?:\/.*)?$/i;
-const APP_RE = /^\/apps(?:\/.*)?$/i;
-const BOARD_TASK_RE = /^\/boards\/[^/]+\/tasks\/[^/]+\/?$/i;
-const BOARD_RE = /^\/boards(?:\/.*)?$/i;
-const TASK_RE = /^\/(?:task\/[^/]+|tasks|work)(?:\/.*)?$/i;
-const THREAD_RE = /^\/(?:thread\/[^/]+|chats)(?:\/.*)?$/i;
-const AGENT_RE = /^\/agents(?:\/.*)?$/i;
-const SKILL_RE = /^\/skills(?:\/.*)?$/i;
-const ROUTINE_RE = /^\/routines(?:\/.*)?$/i;
-const ATTENTION_RE = /^\/(?:attention|inbox)(?:\/.*)?$/i;
-const CONNECTION_RE = /^\/connections(?:\/.*)?$/i;
-const ACTIVITY_RE = /^\/(?:activity|runs|traces)(?:\/.*)?$/i;
-
-/** Parses an internal Guild pathname or same-origin URL for SPA navigation. */
-export function parseInternalGuildLink(href: string | undefined): InternalGuildLink | null {
-  const path = parseInternalGuildPath(href);
-  if (path === null) return null;
-  let pathname: string;
-  try {
-    pathname = new URL(path, "https://guild.invalid").pathname;
-  } catch {
-    return null;
-  }
-
-  if (SPACE_DOC_RE.test(pathname) || PROJECT_DOC_RE.test(pathname)) {
-    return { path, kind: "space_doc" };
-  }
-  if (SPACE_RE.test(pathname)) {
-    return { path, kind: "space" };
-  }
-  if (PROJECT_RE.test(pathname) || PROJECTS_RE.test(pathname)) {
-    return { path, kind: "project" };
-  }
-  if (CHANNEL_RE.test(pathname)) {
-    return { path, kind: "channel" };
-  }
-  if (APP_RE.test(pathname)) {
-    return { path, kind: "app" };
-  }
-  if (BOARD_TASK_RE.test(pathname) || TASK_RE.test(pathname)) {
-    return { path, kind: "task" };
-  }
-  if (BOARD_RE.test(pathname)) {
-    return { path, kind: "board" };
-  }
-  if (THREAD_RE.test(pathname)) {
-    return { path, kind: "thread" };
-  }
-  if (AGENT_RE.test(pathname)) {
-    return { path, kind: "agent" };
-  }
-  if (SKILL_RE.test(pathname)) {
-    return { path, kind: "skill" };
-  }
-  if (ROUTINE_RE.test(pathname)) {
-    return { path, kind: "routine" };
-  }
-  if (ATTENTION_RE.test(pathname)) {
-    return { path, kind: "attention" };
-  }
-  if (CONNECTION_RE.test(pathname)) {
-    return { path, kind: "connection" };
-  }
-  if (ACTIVITY_RE.test(pathname)) {
-    return { path, kind: "activity" };
-  }
-  return { path, kind: "settings" };
-}
-
-const INTERNAL_LINK_ICONS: Record<InternalGuildLinkKind, IconData> = {
-  project: Folder01Icon,
-  space: Layers01Icon,
-  space_doc: File01Icon,
-  channel: HashtagIcon,
-  app: DashboardSquare01Icon,
-  task: Task01Icon,
-  board: KanbanIcon,
-  thread: BubbleChatIcon,
-  agent: Robot01Icon,
-  skill: PackageIcon,
-  routine: Calendar03Icon,
-  attention: InboxIcon,
-  connection: Plug01Icon,
-  activity: Activity01Icon,
-  settings: Settings01Icon,
-};
-
 function AgentMentionCard({
   profile,
   rawText,
@@ -1327,7 +1201,7 @@ export function ChannelMessageBody({
         }
         const internal = parseInternalGuildLink(href);
         if (internal !== null) {
-          const icon = INTERNAL_LINK_ICONS[internal.kind];
+          const icon = INTERNAL_GUILD_LINK_ICONS[internal.kind];
           return (
             <a
               {...rest}

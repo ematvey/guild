@@ -1006,42 +1006,44 @@ export function ChannelBoardView({
             <span className="flex-1 text-muted-foreground">Unassigned</span>
             {!hasAssignee && <Icon icon={Tick02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />}
           </DropdownMenuItem>
-          {swarms.length > 0 && (
+          {swarms.some((s) => !s.personal) && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
                 Swarm templates
               </DropdownMenuLabel>
-              {swarms.map((s) => {
-                const selected = task.assignee_type === "swarm" && task.assignee_id === s.id;
-                const summary = formatSwarmSummary(s);
-                return (
-                  <DropdownMenuItem
-                    key={s.id}
-                    onSelect={() => {
-                      if (!selected) void handleAssign(task, "swarm", s.id, s.label);
-                    }}
-                    className="items-start py-1.5"
-                  >
-                    <Icon
-                      icon={UserGroupIcon}
-                      className="mt-0.5 size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
-                      aria-hidden="true"
-                    />
-                    <div className="flex min-w-0 flex-1 flex-col">
-                      <FadeText className="min-w-0 text-xs font-medium text-foreground">{s.label}</FadeText>
-                      {summary && <FadeText className="min-w-0 text-2xs text-muted-foreground">{summary}</FadeText>}
-                    </div>
-                    {selected && (
+              {swarms
+                .filter((s) => !s.personal)
+                .map((s) => {
+                  const selected = task.assignee_type === "swarm" && task.assignee_id === s.id;
+                  const summary = formatSwarmSummary(s);
+                  return (
+                    <DropdownMenuItem
+                      key={s.id}
+                      onSelect={() => {
+                        if (!selected) void handleAssign(task, "swarm", s.id, s.label);
+                      }}
+                      className="items-start py-1.5"
+                    >
                       <Icon
-                        icon={Tick02Icon}
-                        className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                        icon={UserGroupIcon}
+                        className="mt-0.5 size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
                         aria-hidden="true"
                       />
-                    )}
-                  </DropdownMenuItem>
-                );
-              })}
+                      <div className="flex min-w-0 flex-1 flex-col">
+                        <FadeText className="min-w-0 text-xs font-medium text-foreground">{s.label}</FadeText>
+                        {summary && <FadeText className="min-w-0 text-2xs text-muted-foreground">{summary}</FadeText>}
+                      </div>
+                      {selected && (
+                        <Icon
+                          icon={Tick02Icon}
+                          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </DropdownMenuItem>
+                  );
+                })}
             </>
           )}
           {profiles.length > 0 && (

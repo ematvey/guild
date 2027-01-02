@@ -467,9 +467,9 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 			if op == "" {
 				op = frame.Command
 			}
-			if cfg.Personal && strings.HasPrefix(op, "harness_") {
+			if cfg.Personal && isolated {
 				ok := false
-				_ = writeJSON(wsMachineFrame{Type: "machine_response", RequestID: frame.RequestID, OK: &ok, Error: "harness execution requires a Team Machine"})
+				_ = writeJSON(wsMachineFrame{Type: "machine_response", RequestID: frame.RequestID, OK: &ok, Error: "isolated worktree harness execution requires a Team Machine"})
 				continue
 			}
 			if op == "connector.update" || op == "connector.status" {
@@ -688,9 +688,6 @@ func runMachineWSSession(ctx context.Context, client *http.Client, cfg runnerCon
 				}
 			}(frame, op)
 		case "harness_control":
-			if cfg.Personal {
-				continue
-			}
 			go func(f wsMachineFrame) {
 				hub.streamsMu.Lock()
 				st := hub.streams[f.RequestID]
@@ -930,11 +927,9 @@ func (link machineLink) dispatch(ctx context.Context, f wsMachineFrame) (string,
 func (link machineLink) rpc(ctx context.Context, op string, rawPayload json.RawMessage, sup *HarnessSupervisor) (any, error) {
 	switch op {
 	case "capabilities":
-		ops := []string{"fs_home", "fs_list", "fs.read_raw_v1", "fs.read_project_v1", "fs.write_project_v1", "fs.stat_v1", "machine_read", "machine_write", "machine_edit", "machine_exec", "project_read", "project_write", "project_edit", "project_exec", "execute", "connector.status", "connector.update"}
+		ops := []string{"fs_home", "fs_list", "fs.read_raw_v1", "fs.read_project_v1", "fs.write_project_v1", "fs.stat_v1", "machine_read", "machine_write", "machine_edit", "machine_exec", "project_read", "project_write", "project_edit", "project_exec", "execute", "connector.status", "connector.update", "harness_run", "harness_acp_start"}
 		if link.cfg.Personal {
 			ops = append(ops, "skills.sync_v1", "fs.fetch_v1")
-		} else {
-			ops = append(ops, "harness_run", "harness_acp_start")
 		}
 		return map[string]any{"operations": ops}, nil
 	case "skills.sync_v1":
@@ -983,9 +978,6 @@ func (link machineLink) rpc(ctx context.Context, op string, rawPayload json.RawM
 		return listMachineDirectory(dir, "")
 
 	case "harness_run":
-		if link.cfg.Personal {
-			return nil, fmt.Errorf("harness execution requires a Team Machine")
-		}
 		var req RunRequest
 		if err := json.Unmarshal(rawPayload, &req); err != nil {
 			return nil, fmt.Errorf("invalid harness_run payload: %w", err)

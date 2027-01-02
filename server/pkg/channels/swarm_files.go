@@ -129,7 +129,8 @@ func activePeerQuerier(ctx context.Context, q db.Querier, org, user, chat, profi
           SELECT 1 FROM channel_tasks t
           WHERE t.id = i.task_id AND t.org_id = i.org_id AND t.deleted_at IS NULL
         ))
-        OR (NOT i.assigned AND EXISTS (
+        OR (NOT i.assigned AND i.owner_user_id = u.id)
+        OR (NOT i.assigned AND i.owner_user_id IS NULL AND EXISTS (
           SELECT 1 FROM team_members tm
           JOIN teams t ON t.id = tm.team_id
           WHERE tm.team_id = i.team_id AND tm.user_id = u.id AND t.org_id = i.org_id
@@ -161,7 +162,8 @@ func activePeer(ctx context.Context, tx pgx.Tx, org, user, chat, profile string)
           SELECT 1 FROM channel_tasks t
           WHERE t.id = i.task_id AND t.org_id = i.org_id AND t.deleted_at IS NULL
         ))
-        OR (NOT i.assigned AND EXISTS (
+        OR (NOT i.assigned AND i.owner_user_id = u.id)
+        OR (NOT i.assigned AND i.owner_user_id IS NULL AND EXISTS (
           SELECT 1 FROM team_members tm
           JOIN teams t ON t.id = tm.team_id
           WHERE tm.team_id = i.team_id AND tm.user_id = u.id AND t.org_id = i.org_id

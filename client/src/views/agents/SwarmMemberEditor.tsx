@@ -156,6 +156,7 @@ export function SwarmMemberEditor({
   id,
   value,
   initial,
+  initialProfile,
   existing,
   templateId,
   onChange,
@@ -166,6 +167,7 @@ export function SwarmMemberEditor({
   id: string;
   value?: UpsertProfileInput;
   initial?: SwarmProfileSummary;
+  initialProfile?: ProfileRow;
   existing: boolean;
   templateId?: string;
   onChange: (value: UpsertProfileInput) => void;
@@ -174,10 +176,15 @@ export function SwarmMemberEditor({
   executors?: TeamExecutor[];
 }) {
   const hydratedInitial = useMemo(() => {
-    if (!initial) return undefined;
-    if (existing && templateId && initial.swarm_id && initial.swarm_id !== templateId) return undefined;
-    return memberInputFromSummary(initial);
-  }, [initial, existing, templateId]);
+    if (initial) {
+      if (existing && templateId && initial.swarm_id && initial.swarm_id !== templateId) return undefined;
+      return memberInputFromSummary(initial);
+    }
+    if (!existing && initialProfile) {
+      return memberInput(initialProfile);
+    }
+    return undefined;
+  }, [initial, initialProfile, existing, templateId]);
 
   const [loaded, setLoaded] = useState<UpsertProfileInput>();
   const [error, setError] = useState(false);

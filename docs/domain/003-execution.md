@@ -95,9 +95,13 @@ The desktop manages personal enrollment through local IPC. Closing the desktop
 leaves execution available. Signing out detaches the personal registration.
 A Team enrollment code creates an organization-owned Machine with the issuing
 administrator's selected pool, Team access and Channel policy. The code cannot
-create a member login. External harness supervision requires a Team Machine.
-Registrations running as the same OS account share its filesystem rights.
-Use separate OS accounts for distinct trust boundaries.
+create a member login. Both personal Machines and Team Machines discover
+installed external CLI/ACP harnesses and models, attach Guild MCP tools on
+harness turns, and supervise external harness execution; isolated Git worktree
+harness dispatch requires a Team Machine with configured worktree roots, and
+personal Machines accept runs only for their owning Member and personal
+Swarms. Registrations running as the same OS account share its filesystem
+rights. Use separate OS accounts for distinct trust boundaries.
 
 Approval mode and exact-call receipts govern tool dispatch. Paired-Machine
 `machine_exec` passes the static exec policy (`server/assets/exec_policy_base.rules`).
@@ -154,14 +158,29 @@ on demand via `GET /api/v1/threads/:id/subagents` with pagination (`limit`,
 
 ## Swarm conversations
 
-Direct Team swarms and Task-assigned swarms run on one unified runtime backed by
-`swarm_instances`, `swarm_peers`, `swarm_posts`, and `swarm_files`. A Team member
-can start a direct Swarm with a message and an optional Task link; assigning a
-Swarm to a Task allocates an assigned Swarm instance and links `channel_tasks.swarm_instance_id`
-and `swarm_instances.task_id`. Linking a Task and assigning a Swarm remain
-distinct in access and ownership: a direct Swarm’s access follows its Team, while
-an assigned Swarm’s access follows its Task, and ending a direct conversation
-leaves any linked Task unchanged.
+Direct Team swarms, Personal swarms, and Task-assigned swarms run on one
+unified runtime backed by `swarm_instances`, `swarm_peers`, `swarm_posts`, and
+`swarm_files`. Any active Member can create, edit, delete, and launch private
+Personal swarms (`owner_user_id = caller`) using their own connected personal
+Machines; Org admins manage Team swarm templates, and Team members can start
+direct Team swarms with a message and an optional Task link. Assigning a Team
+swarm to a Task allocates an assigned Swarm instance and links
+`channel_tasks.swarm_instance_id` and `swarm_instances.task_id`; Personal
+swarms cannot be assigned to shared Tasks. Linking a Task and assigning a Swarm
+remain distinct in access and ownership: a Personal swarm’s access stays private
+to its owner, a direct Team swarm’s access follows its Team, an assigned
+Swarm’s access follows its Task, and ending a direct conversation leaves any
+linked Task unchanged.
+
+Interactive Member chats also expose MCP tools for managing Swarm templates and
+live instances (`list_swarms`, `swarm_get`, `swarm_create`, `swarm_update`,
+`swarm_delete`, `swarm_start`, `swarm_instance_get`, `swarm_instance_message`,
+`swarm_instance_control`) alongside `list_machines` (covering both personal and
+Team Machines and their discovered harnesses). Returned clickable Guild paths
+(`/agents/swarm:<id>`, `/agents/swarm:run:<instance_id>`, `/thread/<chat_id>`,
+`/task/<id>`, `/boards/<id>`, `/channels/<id>`, `/spaces/<id>/doc/<doc_id>`,
+`/project/<id>`) render as inline entity links with SPA navigation across
+personal chats, channels, and swarm conversations.
 
 Each instance snapshots its roster, instructions, and machine pool. Each
 participant receives a separate internal Thread and an instance-local handle

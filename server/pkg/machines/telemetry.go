@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -312,6 +313,21 @@ func (s *Store) RecordTelemetry(
 		return nil, err
 	}
 
+	var ownerKind, ownerUserID string
+	var prevHarRaw []byte
+	err = s.pool.QueryRow(ctx, `
+		SELECT owner_kind, COALESCE(user_id::text, ''), COALESCE(harness_status_json, '[]'::jsonb)
+		FROM machines
+		WHERE org_id = $1::uuid AND machine_id = $2`,
+		orgID, machineID,
+	).Scan(&ownerKind, &ownerUserID, &prevHarRaw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("no such machine")
+	}
+	if err != nil {
+		return nil, err
+	}
+
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE machines
 		SET telemetry_json = $3::jsonb,
@@ -326,6 +342,22 @@ func (s *Store) RecordTelemetry(
 	}
 	if tag.RowsAffected() == 0 {
 		return nil, errNotFound("no such machine")
+	}
+
+	// Personal member machines push live machine_list refreshes to their owner
+	// when discovered harnesses change and never post org/team channel alerts.
+	if ownerKind == "member" {
+		if ownerUserID != "" {
+			var prevHarnesses []HarnessHealth
+			if len(prevHarRaw) > 0 && string(prevHarRaw) != "null" {
+				_ = json.Unmarshal(prevHarRaw, &prevHarnesses)
+			}
+			changed := !(len(prevHarnesses) == 0 && len(harnesses) == 0) && !reflect.DeepEqual(prevHarnesses, harnesses)
+			if changed {
+				_ = notifyMachinesTx(ctx, s.pool, orgID, ownerUserID, machineID, "updated")
+			}
+		}
+		return nil, nil
 	}
 
 	if len(harnesses) == 0 {
@@ -399,6 +431,19 @@ func (s *Store) RecordTelemetry(
 	return transitions, nil
 }
 
+// IsPersonalMachine reports whether machineID in orgID is a member-owned personal machine.
+func (s *Store) IsPersonalMachine(ctx context.Context, orgID, machineID string) bool {
+	if s == nil || s.pool == nil || strings.TrimSpace(machineID) == "" {
+		return false
+	}
+	var personal bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT owner_kind = 'member' FROM machines WHERE org_id = $1::uuid AND machine_id = $2`,
+		orgID, strings.TrimSpace(machineID),
+	).Scan(&personal)
+	return err == nil && personal
+}
+
 // HarnessIsHealthy reports whether harnesses contains an installed, healthy
 // entry for harness with at least one reported model.
 func HarnessIsHealthy(harnesses []HarnessHealth, harness string) (HarnessHealth, bool) {
@@ -422,6 +467,7 @@ func HarnessIsHealthy(harnesses []HarnessHealth, harness string) (HarnessHealth,
 type MachineCandidate struct {
 	MachineID         string
 	Label             string
+	DeviceName        string
 	Pool              string
 	MaxConcurrentRuns int
 	Harnesses         []HarnessHealth
@@ -434,7 +480,8 @@ func candidateMatchesPool(c MachineCandidate, poolOrMachine string) bool {
 	}
 	return c.MachineID == poolOrMachine ||
 		strings.EqualFold(strings.TrimSpace(c.Pool), poolOrMachine) ||
-		strings.EqualFold(strings.TrimSpace(c.Label), poolOrMachine)
+		strings.EqualFold(strings.TrimSpace(c.Label), poolOrMachine) ||
+		strings.EqualFold(strings.TrimSpace(c.DeviceName), poolOrMachine)
 }
 
 func harnessUnhealthyReason(harnesses []HarnessHealth, harness string) string {

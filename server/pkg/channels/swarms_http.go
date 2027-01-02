@@ -352,18 +352,25 @@ func (h *Handler) handleCreateSwarm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInternal("missing caller"))
 		return
 	}
-	if !c.IsAdmin {
-		writeError(w, errForbidden("only organization admins can manage agent swarms"))
-		return
-	}
 	var body CreateAgentSwarmInput
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	if body.TeamID == "" {
-		writeError(w, errBadRequest("Select a team."))
-		return
+	if body.Personal {
+		if strings.TrimSpace(body.TeamID) != "" {
+			writeError(w, errBadRequest("Personal swarms cannot belong to a team."))
+			return
+		}
+	} else {
+		if !c.IsAdmin {
+			writeError(w, errForbidden("only organization admins can manage team agent swarms"))
+			return
+		}
+		if strings.TrimSpace(body.TeamID) == "" {
+			writeError(w, errBadRequest("Select a team."))
+			return
+		}
 	}
 	for _, raw := range body.ParticipantProfileIDs {
 		if pid := strings.TrimSpace(raw); pid != "" {
@@ -395,13 +402,18 @@ func (h *Handler) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 	if crypto.IsUUID(swarmID) {
 		sw, err = h.store.GetAgentSwarm(r.Context(), c.OrgID, swarmID)
 	} else {
-		sw, err = h.store.GetAgentSwarmBySlug(r.Context(), c.OrgID, swarmID)
+		sw, err = h.store.GetAgentSwarmBySlugForUser(r.Context(), c.OrgID, c.UserID, swarmID)
 	}
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if !c.IsAdmin && !h.store.inTeam(r.Context(), c.OrgID, c.UserID, sw.TeamID) {
+	if sw.Personal {
+		if sw.OwnerUserID != c.UserID {
+			writeError(w, errNotFound("swarm not found"))
+			return
+		}
+	} else if !c.IsAdmin && !h.store.inTeam(r.Context(), c.OrgID, c.UserID, sw.TeamID) {
 		writeError(w, errNotFound("swarm not found"))
 		return
 	}
@@ -414,13 +426,23 @@ func (h *Handler) handleUpdateSwarm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInternal("missing caller"))
 		return
 	}
-	if !c.IsAdmin {
-		writeError(w, errForbidden("only organization admins can manage agent swarms"))
-		return
-	}
 	swarmID := r.PathValue("swarmID")
 	if !crypto.IsUUID(swarmID) {
 		writeError(w, errBadRequest("invalid swarm id"))
+		return
+	}
+	existing, err := h.store.GetAgentSwarm(r.Context(), c.OrgID, swarmID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if existing.Personal {
+		if existing.OwnerUserID != c.UserID {
+			writeError(w, errNotFound("swarm not found"))
+			return
+		}
+	} else if !c.IsAdmin {
+		writeError(w, errForbidden("only organization admins can manage team agent swarms"))
 		return
 	}
 	if r.Body == nil {
@@ -462,13 +484,23 @@ func (h *Handler) handleDeleteSwarm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInternal("missing caller"))
 		return
 	}
-	if !c.IsAdmin {
-		writeError(w, errForbidden("only organization admins can manage agent swarms"))
-		return
-	}
 	swarmID := r.PathValue("swarmID")
 	if !crypto.IsUUID(swarmID) {
 		writeError(w, errBadRequest("invalid swarm id"))
+		return
+	}
+	existing, err := h.store.GetAgentSwarm(r.Context(), c.OrgID, swarmID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if existing.Personal {
+		if existing.OwnerUserID != c.UserID {
+			writeError(w, errNotFound("swarm not found"))
+			return
+		}
+	} else if !c.IsAdmin {
+		writeError(w, errForbidden("only organization admins can manage team agent swarms"))
 		return
 	}
 	if err := h.store.DeleteAgentSwarm(r.Context(), c.OrgID, swarmID); err != nil {

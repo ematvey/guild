@@ -1208,6 +1208,21 @@ export interface MachineRoot {
   created_at: string;
 }
 
+/** Discovered external CLI/ACP harness health and available models on a Machine. */
+export interface HarnessHealth {
+  harness: string;
+  display_name?: string;
+  installed: boolean;
+  binary_path?: string;
+  status: string;
+  signed_in: boolean;
+  models?: string[];
+  remaining_pct?: number;
+  reset_at?: string;
+  account_label?: string;
+  error?: string;
+}
+
 /** One machine-registry row joined with the hub's live socket state. */
 export interface MachineInfo {
   machine_id: string;
@@ -1227,6 +1242,10 @@ export interface MachineInfo {
   connected: boolean;
   /** Member-approved local folders accessible on this Machine. */
   roots?: MachineRoot[];
+  /** External CLI/ACP harnesses discovered on this Machine. */
+  harnesses?: HarnessHealth[];
+  /** Timestamp of the most recent harness/hardware telemetry report. */
+  telemetry_updated_at?: string;
 }
 
 /** `POST /api/v1/threads/{id}/turns` body: the in-app turn submission. */

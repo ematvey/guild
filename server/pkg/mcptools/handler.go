@@ -184,6 +184,7 @@ type Deps struct {
 	ChannelTasks   ChannelTasksStore
 	SwarmWorkspace *channels.SwarmWorkspace
 	SwarmRuntime   SwarmRuntimeStore
+	SwarmManager   SwarmManagementStore
 	SwarmDispatch  channels.SwarmDispatcher
 	AgentMemory    AgentMemoryService
 	Machines       TeamMachinesLister
@@ -641,6 +642,9 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 	if h.deps.ChannelTasks != nil {
 		all = append(all, channelTaskToolDefinitions()...)
 	}
+	if h.swarmManager() != nil {
+		all = append(all, swarmManagementToolDefinitions()...)
+	}
 	if h.deps.SwarmWorkspace != nil && actor.ChatID != "" && actor.ProfileID != "" {
 		all = append(all, swarmFilesDefinition(), swarmChannelDefinition())
 	}
@@ -745,7 +749,23 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 	case "task_comment_post":
 		return h.callTaskCommentPost(ctx, actor, args), nil
 	case "list_swarms":
-		return h.callListSwarms(ctx, actor), nil
+		return h.callListSwarms(ctx, actor, args), nil
+	case "swarm_get":
+		return h.callSwarmGet(ctx, actor, args), nil
+	case "swarm_create":
+		return h.callSwarmCreate(ctx, actor, args), nil
+	case "swarm_update":
+		return h.callSwarmUpdate(ctx, actor, args), nil
+	case "swarm_delete":
+		return h.callSwarmDelete(ctx, actor, args), nil
+	case "swarm_start":
+		return h.callSwarmStart(ctx, actor, args), nil
+	case "swarm_instance_get":
+		return h.callSwarmInstanceGet(ctx, actor, args), nil
+	case "swarm_instance_message":
+		return h.callSwarmInstanceMessage(ctx, actor, args), nil
+	case "swarm_instance_control":
+		return h.callSwarmInstanceControl(ctx, actor, args), nil
 	case "list_boards":
 		return h.callListBoards(ctx, actor, args), nil
 	case "swarm_post":

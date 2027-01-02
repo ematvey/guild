@@ -2005,6 +2005,7 @@ func (s *Store) CanUserAccessProfile(ctx context.Context, orgID, userID string, 
 	profileID = strings.TrimSpace(profileID)
 	profileSlug = strings.TrimSpace(profileSlug)
 	var allowedTeams []string
+	var swarmOwner string
 	var err error
 	switch {
 	case profileID != "":
@@ -2012,14 +2013,17 @@ func (s *Store) CanUserAccessProfile(ctx context.Context, orgID, userID string, 
 			return errBadRequest("invalid profile id")
 		}
 		err = s.pool.QueryRow(ctx,
-			`SELECT COALESCE(allowed_teams, '{}') FROM profiles WHERE org_id = $1 AND id = $2`,
+			`SELECT COALESCE(p.allowed_teams, '{}'), COALESCE(sw.owner_user_id::text, '')
+			 FROM profiles p
+			 LEFT JOIN agent_swarms sw ON sw.id = p.swarm_id
+			 WHERE p.org_id = $1 AND p.id = $2`,
 			orgID, profileID,
-		).Scan(&allowedTeams)
+		).Scan(&allowedTeams, &swarmOwner)
 	case profileSlug != "":
 		err = s.pool.QueryRow(ctx,
-			`SELECT COALESCE(allowed_teams, '{}') FROM profiles WHERE org_id = $1 AND swarm_id IS NULL AND slug = $2`,
+			`SELECT COALESCE(allowed_teams, '{}'), '' FROM profiles WHERE org_id = $1 AND swarm_id IS NULL AND slug = $2`,
 			orgID, profileSlug,
-		).Scan(&allowedTeams)
+		).Scan(&allowedTeams, &swarmOwner)
 	default:
 		return errBadRequest("profile id or slug is required")
 	}
@@ -2028,6 +2032,9 @@ func (s *Store) CanUserAccessProfile(ctx context.Context, orgID, userID string, 
 	}
 	if err != nil {
 		return err
+	}
+	if swarmOwner != "" && swarmOwner != userID {
+		return errNotFound("no such profile")
 	}
 	if isAdmin || len(allowedTeams) == 0 {
 		return nil

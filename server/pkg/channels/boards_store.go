@@ -161,7 +161,7 @@ func (s *Store) verifyOrgSwarmsExist(ctx context.Context, orgID string, swarmIDs
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COUNT(*)
 		FROM agent_swarms
-		WHERE org_id = $1::uuid AND id = ANY($2::uuid[])
+		WHERE org_id = $1::uuid AND owner_user_id IS NULL AND id = ANY($2::uuid[])
 	`, orgID, list).Scan(&count); err != nil {
 		return err
 	}
@@ -282,7 +282,7 @@ func (s *Store) hydrateBoards(ctx context.Context, orgID string, boards []Board)
 				COALESCE(sw.description, ''),
 				COALESCE(array_length(sw.participant_profile_ids, 1), 0)
 			FROM agent_swarms sw
-			WHERE sw.org_id = $1::uuid AND sw.id = ANY($2::uuid[])
+			WHERE sw.org_id = $1::uuid AND sw.owner_user_id IS NULL AND sw.id = ANY($2::uuid[])
 		`, orgID, ids)
 		if err != nil {
 			return err
@@ -376,6 +376,7 @@ func (s *Store) ListBoards(ctx context.Context, orgID, filterProfileID string) (
 			          SELECT 1
 			          FROM agent_swarms sw
 			          WHERE sw.org_id = boards.org_id
+			            AND sw.owner_user_id IS NULL
 			            AND sw.id = ANY(boards.member_swarm_ids)
 			            AND ($2::uuid = ANY(sw.participant_profile_ids))
 			      )

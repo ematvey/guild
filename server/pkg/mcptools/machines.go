@@ -13,6 +13,12 @@ type TeamMachinesLister interface {
 	ListTeamExecutors(ctx context.Context, orgID string) ([]machines.TeamExecutor, error)
 }
 
+// PersonalMachinesLister is an optional extension implemented by machines.Store
+// for listing a Member's own connected personal machines and discovered harnesses.
+type PersonalMachinesLister interface {
+	ListForUser(ctx context.Context, orgID, userID string) ([]machines.MachineRow, error)
+}
+
 // MachineOnlineChecker reports whether a machine currently has an active socket.
 type MachineOnlineChecker func(machineID string) bool
 
@@ -30,6 +36,7 @@ type machineHarnessSummary struct {
 
 type machineSummary struct {
 	ID                string                   `json:"id"`
+	Scope             string                   `json:"scope"` // "personal" | "team"
 	Name              string                   `json:"name"`
 	Label             string                   `json:"label,omitempty"`
 	Hostname          string                   `json:"hostname,omitempty"`
@@ -51,10 +58,15 @@ func machineToolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "list_machines",
-			Description: "List enrolled Team Machines in the organization with online/offline status, pool, OS, GPU/disk hardware telemetry, active run load, and installed external harnesses (with health status and model counts). Use this before assigning or running hardware- or harness-dependent work.",
+			Description: "List your connected personal Machines (scope='personal') and enrolled org Team Machines (scope='team') with online/offline status, pool, OS, GPU/disk hardware telemetry, active run load, and discovered external harnesses (with health status and available models). Use this before creating or running swarms or hardware-/harness-dependent work.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"scope": map[string]any{
+						"type":        "string",
+						"enum":        []string{"all", "personal", "team"},
+						"description": "Optional scope filter: 'personal' for your own connected machines, 'team' for org Team Machines, or 'all' (default).",
+					},
 					"status": map[string]any{
 						"type":        "string",
 						"enum":        []string{"online", "offline"},
@@ -76,56 +88,43 @@ func machineToolDefinitions() []toolDefinition {
 
 func (h *Handler) callListMachines(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
 	if h.deps.Machines == nil {
-		return toolError("team machines listing is not configured on this server")
-	}
-	executors, err := h.deps.Machines.ListTeamExecutors(ctx, actor.OrgID)
-	if err != nil {
-		return toolError("failed to list team machines: " + err.Error())
+		return toolError("machines listing is not configured on this server")
 	}
 
+	scopeFilter := strings.ToLower(strings.TrimSpace(strArg(args, "scope")))
 	statusFilter := strings.ToLower(strings.TrimSpace(strArg(args, "status")))
 	harnessFilter := strings.ToLower(strings.TrimSpace(strArg(args, "harness")))
 	poolFilter := strings.TrimSpace(strArg(args, "pool"))
 
-	out := make([]machineSummary, 0, len(executors))
-	for _, ex := range executors {
-		online := ex.Online
+	out := make([]machineSummary, 0)
+
+	appendMachine := func(scope, id, label, hostname, pool string, osName, osVer, appVer *string, online bool, activeRuns, maxRuns int, gpus []machines.GPUTelemetry, disks []machines.DiskTelemetry, rawHarnesses []machines.HarnessHealth, lastSeen string) {
 		if h.deps.MachineOnline != nil {
-			online = h.deps.MachineOnline(ex.MachineID)
+			online = h.deps.MachineOnline(id)
 		}
 		status := "offline"
 		if online {
 			status = "online"
 		}
 		if statusFilter != "" && status != statusFilter {
-			continue
+			return
 		}
-
-		label := ""
-		if ex.Label != nil {
-			label = strings.TrimSpace(*ex.Label)
-		}
-		hostname := ""
-		if ex.DeviceName != nil {
-			hostname = strings.TrimSpace(*ex.DeviceName)
-		}
-		name := ex.MachineID
+		name := id
 		if label != "" {
 			name = label
 		} else if hostname != "" {
 			name = hostname
 		}
-
 		if poolFilter != "" &&
-			ex.MachineID != poolFilter &&
-			!strings.EqualFold(strings.TrimSpace(ex.Pool), poolFilter) &&
-			!strings.EqualFold(label, poolFilter) {
-			continue
+			id != poolFilter &&
+			!strings.EqualFold(pool, poolFilter) &&
+			!strings.EqualFold(label, poolFilter) &&
+			!strings.EqualFold(hostname, poolFilter) {
+			return
 		}
-
-		harnesses := make([]machineHarnessSummary, 0, len(ex.Harnesses))
+		harnesses := make([]machineHarnessSummary, 0, len(rawHarnesses))
 		matchedHarness := harnessFilter == ""
-		for _, hh := range ex.Harnesses {
+		for _, hh := range rawHarnesses {
 			if harnessFilter != "" && strings.EqualFold(strings.TrimSpace(hh.Harness), harnessFilter) {
 				matchedHarness = true
 			}
@@ -143,34 +142,70 @@ func (h *Handler) callListMachines(ctx context.Context, actor *ActorIdentity, ar
 			})
 		}
 		if !matchedHarness {
-			continue
+			return
 		}
-
 		summary := machineSummary{
-			ID:                ex.MachineID,
+			ID:                id,
+			Scope:             scope,
 			Name:              name,
 			Label:             label,
 			Hostname:          hostname,
-			Pool:              strings.TrimSpace(ex.Pool),
+			Pool:              pool,
 			Status:            status,
 			Online:            online,
-			ActiveRuns:        ex.Telemetry.ActiveRuns,
-			MaxConcurrentRuns: ex.MaxConcurrentRuns,
-			GPUs:              ex.Telemetry.GPUs,
-			Disks:             ex.Telemetry.Disks,
+			ActiveRuns:        activeRuns,
+			MaxConcurrentRuns: maxRuns,
+			GPUs:              gpus,
+			Disks:             disks,
 			Harnesses:         harnesses,
-			LastSeenAt:        ex.LastSeenAt,
+			LastSeenAt:        lastSeen,
 		}
-		if ex.OS != nil {
-			summary.OS = strings.TrimSpace(*ex.OS)
+		if osName != nil {
+			summary.OS = strings.TrimSpace(*osName)
 		}
-		if ex.OSVersion != nil {
-			summary.OSVersion = strings.TrimSpace(*ex.OSVersion)
+		if osVer != nil {
+			summary.OSVersion = strings.TrimSpace(*osVer)
 		}
-		if ex.AppVersion != nil {
-			summary.AppVersion = strings.TrimSpace(*ex.AppVersion)
+		if appVer != nil {
+			summary.AppVersion = strings.TrimSpace(*appVer)
 		}
 		out = append(out, summary)
+	}
+
+	if scopeFilter != "team" && !actor.External && strings.TrimSpace(actor.UserID) != "" {
+		if personalLister, ok := h.deps.Machines.(PersonalMachinesLister); ok {
+			if rows, err := personalLister.ListForUser(ctx, actor.OrgID, actor.UserID); err == nil {
+				for _, m := range rows {
+					label := ""
+					if m.Label != nil {
+						label = strings.TrimSpace(*m.Label)
+					}
+					hostname := ""
+					if m.DeviceName != nil {
+						hostname = strings.TrimSpace(*m.DeviceName)
+					}
+					appendMachine("personal", m.MachineID, label, hostname, "", m.OS, m.OSVersion, m.AppVersion, m.Online, 0, 0, nil, nil, m.Harnesses, m.LastSeenAt)
+				}
+			}
+		}
+	}
+
+	if scopeFilter != "personal" {
+		executors, err := h.deps.Machines.ListTeamExecutors(ctx, actor.OrgID)
+		if err != nil {
+			return toolError("failed to list team machines: " + err.Error())
+		}
+		for _, ex := range executors {
+			label := ""
+			if ex.Label != nil {
+				label = strings.TrimSpace(*ex.Label)
+			}
+			hostname := ""
+			if ex.DeviceName != nil {
+				hostname = strings.TrimSpace(*ex.DeviceName)
+			}
+			appendMachine("team", ex.MachineID, label, hostname, strings.TrimSpace(ex.Pool), ex.OS, ex.OSVersion, ex.AppVersion, ex.Online, ex.Telemetry.ActiveRuns, ex.MaxConcurrentRuns, ex.Telemetry.GPUs, ex.Telemetry.Disks, ex.Harnesses, ex.LastSeenAt)
+		}
 	}
 
 	return toolJSON(map[string]any{

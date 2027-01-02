@@ -353,6 +353,28 @@ pub struct MachineRoot {
 /// joined with the hub's live socket state. Connected rows sort before
 /// offline ones, then by last_seen_at descending.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct HarnessHealth {
+    pub harness: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    pub installed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<String>,
+    pub status: String,
+    pub signed_in: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct MachineInfo {
     pub machine_id: String,
     /// Display label; falls back to the device name, then machine_id.
@@ -377,6 +399,12 @@ pub struct MachineInfo {
     /// Member-approved local folders accessible on this Machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roots: Vec<MachineRoot>,
+    /// External CLI/ACP harnesses discovered on this Machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harnesses: Vec<HarnessHealth>,
+    /// Timestamp of the most recent harness/hardware telemetry report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telemetry_updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

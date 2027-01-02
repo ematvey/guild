@@ -30,13 +30,15 @@ const (
 
 var reSwarmHandleInvalid = regexp.MustCompile(`[^a-z0-9_-]+`)
 
-// SwarmInstance is the unified live state for both direct team swarms and
+// SwarmInstance is the unified live state for direct team, personal, and
 // task-assigned swarms.
 type SwarmInstance struct {
 	ID           string          `json:"id"`
 	OrgID        string          `json:"org_id,omitempty"`
 	SwarmID      string          `json:"swarm_id,omitempty"`
 	TeamID       string          `json:"team_id,omitempty"`
+	OwnerUserID  string          `json:"owner_user_id,omitempty"`
+	Personal     bool            `json:"personal,omitempty"`
 	Slug         string          `json:"slug"`
 	TaskID       string          `json:"task_id,omitempty"`
 	Assigned     bool            `json:"assigned"`
@@ -125,6 +127,7 @@ type SwarmInstanceMeta struct {
 	OrgID        string
 	SwarmID      string
 	TeamID       string
+	OwnerUserID  string
 	TaskID       string
 	Assigned     bool
 	Slug         string
@@ -384,8 +387,8 @@ func (s *Store) IsProfileSingletonChat(ctx context.Context, orgID, profileID, ch
 
 // CheckSwarmInstanceAccess verifies that the caller can read (or write when
 // requireWrite is true) instanceID. Task-assigned instances inherit Task ACLs;
-// direct team instances inherit Team membership (a non-assigned task_id link
-// grants no access).
+// personal instances are private to owner_user_id; direct team instances
+// inherit Team membership (a non-assigned task_id link grants no access).
 func (s *Store) CheckSwarmInstanceAccess(ctx context.Context, orgID, userID string, isAdmin bool, instanceID string, requireWrite bool) (*SwarmInstanceMeta, error) {
 	if !crypto.IsUUID(instanceID) {
 		return nil, errBadRequest("Invalid swarm instance.")
@@ -393,12 +396,13 @@ func (s *Store) CheckSwarmInstanceAccess(ctx context.Context, orgID, userID stri
 	var m SwarmInstanceMeta
 	err := s.pool.QueryRow(ctx, `
 		SELECT i.id::text, i.org_id::text, COALESCE(i.swarm_id::text, ''),
-		       COALESCE(i.team_id::text, ''), COALESCE(i.task_id::text, ''),
+		       COALESCE(i.team_id::text, ''), COALESCE(i.owner_user_id::text, ''),
+		       COALESCE(i.task_id::text, ''),
 		       i.assigned, i.slug, i.instructions, i.machine_pool, i.paused, i.ended_at
 		FROM swarm_instances i
 		WHERE i.id = $1 AND i.org_id = $2`,
 		instanceID, orgID,
-	).Scan(&m.ID, &m.OrgID, &m.SwarmID, &m.TeamID, &m.TaskID, &m.Assigned, &m.Slug, &m.Instructions, &m.MachinePool, &m.Paused, &m.EndedAt)
+	).Scan(&m.ID, &m.OrgID, &m.SwarmID, &m.TeamID, &m.OwnerUserID, &m.TaskID, &m.Assigned, &m.Slug, &m.Instructions, &m.MachinePool, &m.Paused, &m.EndedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound("Swarm unavailable.")
 	}
@@ -417,6 +421,12 @@ func (s *Store) CheckSwarmInstanceAccess(ctx context.Context, orgID, userID stri
 			if err := s.CheckTaskWritePermission(ctx, orgID, userID, isAdmin, task); err != nil {
 				return nil, err
 			}
+		}
+		return &m, nil
+	}
+	if m.OwnerUserID != "" {
+		if m.OwnerUserID != userID {
+			return nil, errNotFound("Swarm unavailable.")
 		}
 		return &m, nil
 	}
@@ -490,7 +500,8 @@ func (s *Store) loadSwarmInstanceByID(ctx context.Context, orgID, instanceID str
 	var inst SwarmInstance
 	err := s.pool.QueryRow(ctx, `
 		SELECT i.id::text, i.org_id::text, COALESCE(i.swarm_id::text, ''),
-		       COALESCE(i.team_id::text, ''), i.slug, COALESCE(i.task_id::text, ''),
+		       COALESCE(i.team_id::text, ''), COALESCE(i.owner_user_id::text, ''),
+		       i.slug, COALESCE(i.task_id::text, ''),
 		       i.assigned, i.paused, i.created_at, i.ended_at,
 		       (SELECT workspace FROM swarm_workspace WHERE id = i.id),
 		       (SELECT COUNT(*)::int FROM swarm_posts WHERE instance_id = i.id AND topic = '' AND recipient_handle <> '')
@@ -498,7 +509,8 @@ func (s *Store) loadSwarmInstanceByID(ctx context.Context, orgID, instanceID str
 		WHERE i.id = $1 AND i.org_id = $2`,
 		instanceID, orgID,
 	).Scan(
-		&inst.ID, &inst.OrgID, &inst.SwarmID, &inst.TeamID, &inst.Slug, &inst.TaskID,
+		&inst.ID, &inst.OrgID, &inst.SwarmID, &inst.TeamID, &inst.OwnerUserID,
+		&inst.Slug, &inst.TaskID,
 		&inst.Assigned, &inst.Paused, &inst.CreatedAt, &inst.EndedAt,
 		&inst.Workspace, &inst.DMCount,
 	)
@@ -508,6 +520,7 @@ func (s *Store) loadSwarmInstanceByID(ctx context.Context, orgID, instanceID str
 	if err != nil {
 		return nil, err
 	}
+	inst.Personal = inst.OwnerUserID != ""
 
 	allPeers, err := s.listAllSwarmPeersTx(ctx, s.pool, instanceID)
 	if err != nil {
@@ -621,7 +634,7 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 	if !crypto.IsUUID(user) {
 		return []AgentSwarm{}, nil
 	}
-	all, err := s.ListAgentSwarms(ctx, org)
+	all, err := s.listSwarmsForUser(ctx, org, user)
 	if err != nil {
 		return nil, err
 	}
@@ -633,14 +646,21 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 	result := []AgentSwarm{}
 	idx := map[string]int{}
 	for _, sw := range all {
-		for _, id := range teams {
-			if id == sw.TeamID {
-				sw.CanStart = true
-				break
+		if sw.Personal {
+			if sw.OwnerUserID != user {
+				continue
 			}
-		}
-		if !admin && !sw.CanStart {
-			continue
+			sw.CanStart = true
+		} else {
+			for _, id := range teams {
+				if id == sw.TeamID {
+					sw.CanStart = true
+					break
+				}
+			}
+			if !admin && !sw.CanStart {
+				continue
+			}
 		}
 		idx[sw.ID] = len(result)
 		result = append(result, sw)
@@ -649,10 +669,16 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 	rows, err := s.pool.Query(ctx, `
 		SELECT i.swarm_id::text, i.id::text
 		FROM swarm_instances i
-		JOIN teams t ON t.id = i.team_id
-		JOIN team_members tm ON tm.team_id = t.id
-		WHERE NOT i.assigned AND i.swarm_id IS NOT NULL AND tm.user_id = $2
-		  AND t.org_id = $1 AND i.org_id = $1 AND i.ended_at IS NULL
+		WHERE NOT i.assigned AND i.swarm_id IS NOT NULL
+		  AND i.org_id = $1 AND i.ended_at IS NULL
+		  AND (
+			i.owner_user_id = $2
+			OR (i.owner_user_id IS NULL AND EXISTS (
+			  SELECT 1 FROM teams t
+			  JOIN team_members tm ON tm.team_id = t.id
+			  WHERE t.id = i.team_id AND t.org_id = $1 AND tm.user_id = $2
+			))
+		  )
 		ORDER BY i.created_at DESC`,
 		org, user,
 	)
@@ -691,8 +717,9 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 	return result, nil
 }
 
-// StartDirectSwarm allocates a new direct team SwarmInstance, registers all
-// template participants, posts the opening brief, and marks all peers pending.
+// StartDirectSwarm allocates a new direct team or personal SwarmInstance,
+// registers all template participants, posts the opening brief, and marks all
+// peers pending.
 func (s *Store) StartDirectSwarm(ctx context.Context, orgID, userID string, isAdmin bool, swarmID, body, taskID string) (string, error) {
 	body = strings.TrimSpace(body)
 	if body == "" {
@@ -707,7 +734,11 @@ func (s *Store) StartDirectSwarm(ctx context.Context, orgID, userID string, isAd
 	if err != nil {
 		return "", err
 	}
-	if !s.inTeam(ctx, orgID, userID, sw.TeamID) {
+	if sw.Personal {
+		if sw.OwnerUserID != userID {
+			return "", errNotFound("swarm not found")
+		}
+	} else if !s.inTeam(ctx, orgID, userID, sw.TeamID) {
 		return "", errForbidden("Join the owning team to start this swarm.")
 	}
 	if len(sw.Participants) < 2 || len(sw.Participants) != len(sw.ParticipantProfileIDs) {
@@ -722,11 +753,20 @@ func (s *Store) StartDirectSwarm(ctx context.Context, orgID, userID string, isAd
 	id := crypto.UUIDv7()
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var slug string
-		if err := tx.QueryRow(ctx, `UPDATE agent_swarms SET next_instance_seq=next_instance_seq+1 WHERE id=$1 AND org_id=$2 AND team_id=$3 RETURNING slug||'-'||next_instance_seq`, sw.ID, orgID, sw.TeamID).Scan(&slug); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO swarm_instances(id,org_id,swarm_id,team_id,slug,instructions,machine_pool,task_id,assigned) VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid,false)`, id, orgID, sw.ID, sw.TeamID, slug, sw.Instructions, sw.MachinePool, taskID); err != nil {
-			return err
+		if sw.Personal {
+			if err := tx.QueryRow(ctx, `UPDATE agent_swarms SET next_instance_seq=next_instance_seq+1 WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 RETURNING slug||'-'||next_instance_seq`, sw.ID, orgID, userID).Scan(&slug); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO swarm_instances(id,org_id,swarm_id,team_id,owner_user_id,slug,instructions,machine_pool,task_id,assigned) VALUES($1,$2,$3,NULL,$4,$5,$6,$7,NULLIF($8,'')::uuid,false)`, id, orgID, sw.ID, userID, slug, sw.Instructions, sw.MachinePool, taskID); err != nil {
+				return err
+			}
+		} else {
+			if err := tx.QueryRow(ctx, `UPDATE agent_swarms SET next_instance_seq=next_instance_seq+1 WHERE id=$1 AND org_id=$2 AND team_id=$3 RETURNING slug||'-'||next_instance_seq`, sw.ID, orgID, sw.TeamID).Scan(&slug); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO swarm_instances(id,org_id,swarm_id,team_id,owner_user_id,slug,instructions,machine_pool,task_id,assigned) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,NULLIF($8,'')::uuid,false)`, id, orgID, sw.ID, sw.TeamID, slug, sw.Instructions, sw.MachinePool, taskID); err != nil {
+				return err
+			}
 		}
 		participantSlugs := make([]string, len(sw.Participants))
 		for i, p := range sw.Participants {
@@ -1338,7 +1378,7 @@ func (s *Store) cancelTurnTargets(orgID string, targets []turnCancelTarget) {
 	}
 }
 
-// EndDirectSwarm ends an idle direct team swarm conversation.
+// EndDirectSwarm ends an idle direct team or personal swarm conversation.
 func (s *Store) EndDirectSwarm(ctx context.Context, orgID, userID, instanceID string) error {
 	if !crypto.IsUUID(instanceID) {
 		return errBadRequest("Invalid swarm instance.")
@@ -1346,10 +1386,16 @@ func (s *Store) EndDirectSwarm(ctx context.Context, orgID, userID, instanceID st
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE swarm_instances i
 		SET ended_at = now(), updated_at = now()
-		FROM teams t
-		JOIN team_members m ON t.id = m.team_id
-		WHERE NOT i.assigned AND i.team_id = t.id AND i.id = $1 AND t.org_id = $2 AND m.user_id = $3
+		WHERE NOT i.assigned AND i.id = $1 AND i.org_id = $2
 		  AND i.ended_at IS NULL
+		  AND (
+			i.owner_user_id = $3
+			OR (i.owner_user_id IS NULL AND EXISTS (
+			  SELECT 1 FROM teams t
+			  JOIN team_members m ON t.id = m.team_id
+			  WHERE t.id = i.team_id AND t.org_id = $2 AND m.user_id = $3
+			))
+		  )
 		  AND NOT EXISTS (
 			SELECT 1 FROM swarm_peers p
 			WHERE p.instance_id = i.id AND (p.status = 'working' OR p.running OR p.pending_by IS NOT NULL)
@@ -1360,7 +1406,7 @@ func (s *Store) EndDirectSwarm(ctx context.Context, orgID, userID, instanceID st
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return errConflict("not_idle", "Only an idle team conversation can be ended.")
+		return errConflict("not_idle", "Only an idle swarm conversation can be ended.")
 	}
 	notifyWorkspaceSync(ctx, s.pool, orgID, "swarms", instanceID)
 	return nil
@@ -1505,7 +1551,8 @@ func resolveActivePeerTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID, 
 			  SELECT 1 FROM channel_tasks t
 			  WHERE t.id = i.task_id AND t.org_id = i.org_id AND t.deleted_at IS NULL
 			))
-			OR (NOT i.assigned AND EXISTS (
+			OR (NOT i.assigned AND i.owner_user_id = u.id)
+			OR (NOT i.assigned AND i.owner_user_id IS NULL AND EXISTS (
 			  SELECT 1 FROM team_members tm
 			  JOIN teams t ON t.id = tm.team_id
 			  WHERE tm.team_id = i.team_id AND tm.user_id = u.id AND t.org_id = i.org_id
@@ -1891,7 +1938,52 @@ func (s *Store) ClearSwarmPeerAdmissionPending(ctx context.Context, peerID strin
 	return err
 }
 
-// BindSwarmPeerMachine records the Team Machine executing a swarm peer's
+// IsPersonalSwarmRun reports whether an external-harness turn belongs to an
+// active personal swarm owned by userID in orgID. Used to route personal swarm
+// execution onto the owner's connected personal machines while keeping org/team
+// headless runs strictly on org machines.
+func (s *Store) IsPersonalSwarmRun(ctx context.Context, orgID, userID, instanceID, chatID string) bool {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(userID) {
+		return false
+	}
+	var ok bool
+	if crypto.IsUUID(chatID) {
+		if err := s.pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1
+				FROM swarm_peers p
+				JOIN swarm_instances i ON i.id = p.instance_id
+				WHERE i.org_id = $1::uuid
+				  AND i.owner_user_id = $2::uuid
+				  AND NOT i.assigned
+				  AND i.ended_at IS NULL
+				  AND p.chat_id = $3::uuid
+			)`,
+			orgID, userID, chatID,
+		).Scan(&ok); err == nil && ok {
+			return true
+		}
+	}
+	if crypto.IsUUID(instanceID) {
+		if err := s.pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1
+				FROM swarm_instances i
+				WHERE i.id = $1::uuid
+				  AND i.org_id = $2::uuid
+				  AND i.owner_user_id = $3::uuid
+				  AND NOT i.assigned
+				  AND i.ended_at IS NULL
+			)`,
+			instanceID, orgID, userID,
+		).Scan(&ok); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+// BindSwarmPeerMachine records the Machine executing a swarm peer's
 // external-harness session so SwarmMonitor can probe live runner telemetry.
 func (s *Store) BindSwarmPeerMachine(ctx context.Context, orgID, peerID, chatID, machineID string) {
 	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || strings.TrimSpace(machineID) == "" {

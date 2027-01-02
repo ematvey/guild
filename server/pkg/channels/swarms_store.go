@@ -55,6 +55,8 @@ type SwarmProfileSummary struct {
 type AgentSwarm struct {
 	TeamID                string                `json:"team_id"`
 	TeamName              string                `json:"team_name"`
+	OwnerUserID           string                `json:"owner_user_id,omitempty"`
+	Personal              bool                  `json:"personal"`
 	Instances             []SwarmInstance       `json:"instances,omitempty"`
 	CanStart              bool                  `json:"can_start"`
 	ID                    string                `json:"id"`
@@ -72,10 +74,11 @@ type AgentSwarm struct {
 	UpdatedAt             time.Time             `json:"updated_at"`
 }
 
-// CreateAgentSwarmInput holds parameters for creating an org-level AgentSwarm.
+// CreateAgentSwarmInput holds parameters for creating an AgentSwarm (team or personal).
 type CreateAgentSwarmInput struct {
 	NewParticipants       []runtime.ProfileRow `json:"new_participants,omitempty"`
 	TeamID                string               `json:"team_id"`
+	Personal              bool                 `json:"personal"`
 	Slug                  string               `json:"slug"`
 	Label                 string               `json:"label"`
 	Description           string               `json:"description"`
@@ -102,7 +105,8 @@ type UpdateAgentSwarmInput struct {
 const agentSwarmSelectCols = `
 	id::text,
 	org_id::text,COALESCE(team_id::text,''),COALESCE((SELECT name FROM teams WHERE teams.id=agent_swarms.team_id),''),
- slug,
+	COALESCE(owner_user_id::text,''),
+	slug,
 	label,
 	description,
 	COALESCE(participant_profile_ids, '{}'::uuid[])::text[],
@@ -118,6 +122,7 @@ func scanAgentSwarm(row pgx.Row) (AgentSwarm, error) {
 	err := row.Scan(
 		&sw.ID,
 		&sw.OrgID, &sw.TeamID, &sw.TeamName,
+		&sw.OwnerUserID,
 		&sw.Slug,
 		&sw.Label,
 		&sw.Description,
@@ -128,6 +133,7 @@ func scanAgentSwarm(row pgx.Row) (AgentSwarm, error) {
 		&sw.CreatedAt,
 		&sw.UpdatedAt,
 	)
+	sw.Personal = sw.OwnerUserID != ""
 	if sw.ParticipantProfileIDs == nil {
 		sw.ParticipantProfileIDs = []string{}
 	}
@@ -335,7 +341,8 @@ func (s *Store) hydrateAgentSwarms(ctx context.Context, orgID string, swarms []A
 	return nil
 }
 
-// ListAgentSwarms returns all Agent Swarms configured for an organization, hydrated with profile summaries.
+// ListAgentSwarms returns all organization/team Agent Swarms configured for an
+// organization (excluding private personal swarms), hydrated with profile summaries.
 func (s *Store) ListAgentSwarms(ctx context.Context, orgID string) ([]AgentSwarm, error) {
 	if !crypto.IsUUID(orgID) {
 		return nil, errBadRequest("invalid org id")
@@ -343,9 +350,42 @@ func (s *Store) ListAgentSwarms(ctx context.Context, orgID string) ([]AgentSwarm
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+agentSwarmSelectCols+`
 		FROM agent_swarms
-		WHERE org_id = $1::uuid
+		WHERE org_id = $1::uuid AND owner_user_id IS NULL
 		ORDER BY created_at ASC, id ASC
 	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []AgentSwarm{}
+	for rows.Next() {
+		sw, err := scanAgentSwarm(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sw)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateAgentSwarms(ctx, orgID, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// listSwarmsForUser returns organization/team swarms plus userID's own personal swarms.
+func (s *Store) listSwarmsForUser(ctx context.Context, orgID, userID string) ([]AgentSwarm, error) {
+	if !crypto.IsUUID(orgID) || !crypto.IsUUID(userID) {
+		return nil, errBadRequest("invalid org or user id")
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+agentSwarmSelectCols+`
+		FROM agent_swarms
+		WHERE org_id = $1::uuid AND (owner_user_id IS NULL OR owner_user_id = $2::uuid)
+		ORDER BY created_at ASC, id ASC
+	`, orgID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -391,7 +431,7 @@ func (s *Store) GetAgentSwarm(ctx context.Context, orgID, swarmID string) (*Agen
 	return &slice[0], nil
 }
 
-// GetAgentSwarmBySlug fetches a single Agent Swarm by slug for an organization.
+// GetAgentSwarmBySlug fetches a single org/team Agent Swarm by slug.
 func (s *Store) GetAgentSwarmBySlug(ctx context.Context, orgID, slug string) (*AgentSwarm, error) {
 	if !crypto.IsUUID(orgID) {
 		return nil, errBadRequest("invalid org id")
@@ -403,8 +443,77 @@ func (s *Store) GetAgentSwarmBySlug(ctx context.Context, orgID, slug string) (*A
 	sw, err := scanAgentSwarm(s.pool.QueryRow(ctx, `
 		SELECT `+agentSwarmSelectCols+`
 		FROM agent_swarms
-		WHERE org_id = $1::uuid AND slug = $2
+		WHERE org_id = $1::uuid AND owner_user_id IS NULL AND slug = $2
 	`, orgID, slug))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("swarm not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	slice := []AgentSwarm{sw}
+	if err := s.hydrateAgentSwarms(ctx, orgID, slice); err != nil {
+		return nil, err
+	}
+	return &slice[0], nil
+}
+
+// CheckSwarmAccess resolves a swarm by UUID or slug and verifies read or
+// management access (personal swarms are private to owner_user_id; team swarms
+// allow org admins to manage and team members or admins to read).
+func (s *Store) CheckSwarmAccess(ctx context.Context, orgID, userID string, isAdmin bool, swarmIDOrSlug string, requireManage bool) (*AgentSwarm, error) {
+	swarmIDOrSlug = strings.TrimSpace(swarmIDOrSlug)
+	if swarmIDOrSlug == "" {
+		return nil, errBadRequest("swarm_id is required")
+	}
+	var (
+		sw  *AgentSwarm
+		err error
+	)
+	if crypto.IsUUID(swarmIDOrSlug) {
+		sw, err = s.GetAgentSwarm(ctx, orgID, swarmIDOrSlug)
+	} else {
+		sw, err = s.GetAgentSwarmBySlugForUser(ctx, orgID, userID, swarmIDOrSlug)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if sw.Personal {
+		if sw.OwnerUserID != userID {
+			return nil, errNotFound("swarm not found")
+		}
+		return sw, nil
+	}
+	if requireManage {
+		if !isAdmin {
+			return nil, errForbidden("only organization admins can manage team agent swarms")
+		}
+		return sw, nil
+	}
+	if !isAdmin && !s.inTeam(ctx, orgID, userID, sw.TeamID) {
+		return nil, errNotFound("swarm not found")
+	}
+	return sw, nil
+}
+
+// GetAgentSwarmBySlugForUser fetches an Agent Swarm by slug visible to userID,
+// preferring an org/team swarm when present or the user's own personal swarm.
+func (s *Store) GetAgentSwarmBySlugForUser(ctx context.Context, orgID, userID, slug string) (*AgentSwarm, error) {
+	if !crypto.IsUUID(orgID) || !crypto.IsUUID(userID) {
+		return nil, errBadRequest("invalid org or user id")
+	}
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	if slug == "" {
+		return nil, errBadRequest("slug is required")
+	}
+	sw, err := scanAgentSwarm(s.pool.QueryRow(ctx, `
+		SELECT `+agentSwarmSelectCols+`
+		FROM agent_swarms
+		WHERE org_id = $1::uuid AND slug = $3
+		  AND (owner_user_id = $2::uuid OR owner_user_id IS NULL)
+		ORDER BY (owner_user_id IS NOT NULL) DESC
+		LIMIT 1
+	`, orgID, userID, slug))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound("swarm not found")
 	}
@@ -491,7 +600,18 @@ func (s *Store) CreateAgentSwarm(ctx context.Context, orgID, userID string, in C
 		return nil, errBadRequest("Choose at least two participants, or assign the task directly to an agent.")
 	}
 
-	if in.TeamID != "" {
+	var ownerUserID *string
+	if in.Personal {
+		if !crypto.IsUUID(userID) {
+			return nil, errBadRequest("a signed-in member is required to create a personal swarm")
+		}
+		if strings.TrimSpace(in.TeamID) != "" {
+			return nil, errBadRequest("Personal swarms cannot belong to a team.")
+		}
+		uid := userID
+		ownerUserID = &uid
+		in.TeamID = ""
+	} else if in.TeamID != "" {
 		if err := s.checkTeam(ctx, orgID, in.TeamID); err != nil {
 			return nil, err
 		}
@@ -507,9 +627,9 @@ func (s *Store) CreateAgentSwarm(ctx context.Context, orgID, userID string, in C
 		sw, scanErr = scanAgentSwarm(tx.QueryRow(ctx, `
 		INSERT INTO agent_swarms (
 			org_id, slug, label, description,
-			participant_profile_ids, instructions, machine_pool, created_by_user_id,team_id
+			participant_profile_ids, instructions, machine_pool, created_by_user_id, team_id, owner_user_id
 		)
-		VALUES ($1::uuid, $2, $3, $4, $5::uuid[], $6, $7, $8::uuid,NULLIF($9,'')::uuid)
+		VALUES ($1::uuid, $2, $3, $4, $5::uuid[], $6, $7, $8::uuid, NULLIF($9,'')::uuid, $10::uuid)
 		RETURNING `+agentSwarmSelectCols,
 			orgID,
 			slug,
@@ -518,7 +638,7 @@ func (s *Store) CreateAgentSwarm(ctx context.Context, orgID, userID string, in C
 			participants,
 			strings.TrimSpace(in.Instructions),
 			strings.TrimSpace(in.MachinePool),
-			createdBy, in.TeamID,
+			createdBy, in.TeamID, ownerUserID,
 		))
 		if scanErr != nil {
 			if isUniqueViolation(scanErr) {
@@ -539,16 +659,25 @@ func (s *Store) CreateAgentSwarm(ctx context.Context, orgID, userID string, in C
 	return &slice[0], nil
 }
 
-// UpdateAgentSwarm patches an existing org-level Agent Swarm.
+// UpdateAgentSwarm patches an existing Agent Swarm.
 func (s *Store) UpdateAgentSwarm(ctx context.Context, orgID, swarmID string, in UpdateAgentSwarmInput) (*AgentSwarm, error) {
-	if in.TeamID != nil {
-		if err := s.checkTeam(ctx, orgID, *in.TeamID); err != nil {
-			return nil, err
-		}
-	}
 	existing, err := s.GetAgentSwarm(ctx, orgID, swarmID)
 	if err != nil {
 		return nil, err
+	}
+	if in.TeamID != nil {
+		trimmedTeam := strings.TrimSpace(*in.TeamID)
+		if existing.Personal {
+			if trimmedTeam != "" {
+				return nil, errBadRequest("Personal swarms cannot belong to a team.")
+			}
+			in.TeamID = nil
+		} else {
+			if err := s.checkTeam(ctx, orgID, trimmedTeam); err != nil {
+				return nil, err
+			}
+			in.TeamID = &trimmedTeam
+		}
 	}
 
 	slug := existing.Slug
