@@ -454,6 +454,19 @@ func TestDirectSwarmTeamBoundary(t *testing.T) {
 	if runner.count() != 3 || runner.snapshot()[2].Metadata["swarm_handle"] != "swarm-lead-2" {
 		t.Fatal("wrong target")
 	}
+	liveList, err := store.VisibleSwarms(ctx, org, user)
+	if err != nil || len(liveList) != 1 || len(liveList[0].Instances) != 1 {
+		t.Fatalf("visible swarms: %+v %v", liveList, err)
+	}
+	var lead2 *channels.DirectPeer
+	for i := range liveList[0].Instances[0].Peers {
+		if liveList[0].Instances[0].Peers[i].Handle == "swarm-lead-2" {
+			lead2 = &liveList[0].Instances[0].Peers[i]
+		}
+	}
+	if lead2 == nil || lead2.Status != "idle" || lead2.TurnCount != 2 || lead2.TurnStartedAt != nil || lead2.LastActivityAt == nil {
+		t.Fatalf("unexpected direct peer live state: %+v", lead2)
+	}
 	post("swarm-instances/"+id+"/messages", `{"body":"Review","add_profile_id":"`+profile+`"}`, 400)
 	add := `{"body":"Review the conversation","add_profile_id":"` + sw.ParticipantProfileIDs[0] + `"}`
 	post("swarm-instances/"+id+"/messages", add, 202)

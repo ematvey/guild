@@ -94,7 +94,17 @@ export interface SwarmInstance {
   id: string;
   slug: string;
   task_id?: string;
-  peers: { handle: string; working: boolean }[];
+  peers: {
+    handle: string;
+    working: boolean;
+    status?: "idle" | "working" | "paused" | "done" | "failed";
+    profile_label?: string;
+    chat_id?: string | null;
+    turn_count?: number;
+    turn_started_at?: string | null;
+    last_activity_at?: string | null;
+    status_reason?: string;
+  }[];
   posts: { addressed_handles?: string[]; author: string; body: string; created_at: string }[];
 }
 

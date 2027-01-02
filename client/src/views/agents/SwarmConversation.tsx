@@ -3,8 +3,8 @@ import { ChatTranscript } from "../thread/ChatTranscript";
 import { CHAT_COLUMN_CLASS } from "../thread/blocks";
 import { Avatar } from "@guild/ui/components/avatar";
 import { withAttachmentLinks } from "../channels/ChannelAttachments";
-import { swarmDraftRecipients, templateMembers, swarmDisplayHandle } from "./active-swarms";
-import { useEffect, useLayoutEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { splitMiddleDrop, swarmDraftRecipients, templateMembers, swarmDisplayHandle } from "./active-swarms";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { toast } from "sonner";
@@ -32,6 +32,7 @@ import {
   listTaskComments,
   markTaskMentionRead,
   postTaskSwarmMessage,
+  updateTaskSwarmMember,
   type ChannelTask,
   type TaskComment,
   type TaskSwarmState,
@@ -40,7 +41,7 @@ import { useSyncedTaskDetail, useTaskDetailReconnectEpoch } from "../../lib/work
 import { TaskSwarmRoster } from "../channels/TaskSwarmPanel";
 import { request } from "../../lib/api/request";
 
-import { clippedMessageFade, SwarmRunView, resolveView } from "./SwarmRunView";
+import { SwarmRunView, resolveView } from "./SwarmRunView";
 
 type Navigation = {
   runView?: string;
@@ -130,9 +131,41 @@ export function SwarmConversation({
   const { tasks } = useAllTasks();
   const choices = templateMembers(swarm);
   const peers = task
-    ? (roster?.members ?? []).map((m) => ({ handle: m.handle, working: m.status === "working" }))
-    : (instance?.peers ?? []);
+    ? (roster?.members ?? []).map((m) => ({
+        id: m.id,
+        handle: m.handle,
+        working: m.status === "working",
+        status: m.status,
+        profile_label: m.profile_label,
+        chat_id: m.chat_id,
+        turn_count: m.turn_count,
+        turn_started_at: m.turn_started_at,
+        last_activity_at: m.last_activity_at,
+        status_reason: m.status_reason,
+        current_focus: m.current_focus,
+        brief: m.brief,
+      }))
+    : (instance?.peers ?? []).map((p) => ({
+        handle: p.handle,
+        working: p.working || p.status === "working",
+        status: p.status ?? (p.working ? "working" : "idle"),
+        profile_label: p.profile_label,
+        chat_id: p.chat_id,
+        turn_count: p.turn_count,
+        turn_started_at: p.turn_started_at,
+        last_activity_at: p.last_activity_at,
+        status_reason: p.status_reason,
+      }));
   const working = peers.filter((p) => p.working).length;
+  async function togglePeerPause(memberId: string, nextPaused: boolean) {
+    if (!task) return;
+    try {
+      await updateTaskSwarmMember(task.id, memberId, nextPaused ? "paused" : "idle");
+      toast.success(nextPaused ? "Participant paused" : "Participant resumed");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update participant");
+    }
+  }
   const posts = task
     ? (comments ?? [])
     : (instance?.posts ?? []).map((p, i) => ({
@@ -293,15 +326,13 @@ export function SwarmConversation({
               </div>
             </div>
           </div>
-          <SwarmMessagePreview onToggle={scroll.onFrameToggle}>
-            <ChannelMessageBody
-              body={p.body}
-              members={members}
-              className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
-              onMention={mention}
-              onOpenTask={onTask}
-            />
-          </SwarmMessagePreview>
+          <SwarmFoldedBody
+            body={p.body}
+            members={members}
+            onMention={mention}
+            onOpenTask={onTask}
+            onToggle={scroll.onFrameToggle}
+          />
         </article>
       ))}
     </ChatTranscript>
@@ -562,6 +593,7 @@ export function SwarmConversation({
           workspace={roster?.workspace ?? instance?.workspace}
           roster={roster}
           onChat={onChat}
+          onTogglePeerPause={task ? togglePeerPause : undefined}
           composerHeight={scroll.composerH}
           members={members}
           mention={mention}
@@ -581,74 +613,110 @@ export function SwarmConversation({
   );
 }
 
-// Markdown paragraphs, list items and code have different line heights.
-// Keep a collapsed preview from cutting through a line at its lower edge.
-function previewHeight(body: HTMLElement) {
-  const limit = parseFloat(getComputedStyle(body).lineHeight) * 8;
-  if (body.scrollHeight <= limit + 1) return undefined;
-  const top = body.getBoundingClientRect().top;
-  const range = document.createRange();
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-  while (walker.nextNode()) {
-    range.selectNodeContents(walker.currentNode);
-    for (const rect of range.getClientRects()) {
-      if (rect.bottom <= top + limit) continue;
-      return Math.min(limit, Math.floor(rect.top - top));
-    }
-  }
-  return limit;
-}
-
-function SwarmMessagePreview({ children, onToggle }: { children: ReactNode; onToggle: () => void }) {
+// Fold large swarm messages by dropping the middle so the opening context and
+// closing verdict, commit reference, or question remain visible together.
+export function SwarmFoldedBody({
+  body,
+  members,
+  onMention,
+  onOpenTask,
+  onToggle,
+  className = "text-base",
+}: {
+  body: string;
+  members: ChannelMember[];
+  onMention: (handle: string) => void;
+  onOpenTask: (id: string) => void;
+  onToggle?: () => void;
+  className?: string;
+}) {
   const id = useId();
-  const body = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState<number>();
+  const root = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
-  useLayoutEffect(() => {
-    const node = body.current;
-    if (!node) return;
-    const measure = () => setHeight(previewHeight(node));
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  const clipped = height !== undefined && !expanded;
-  return (
-    <div>
-      <div
-        id={id}
-        className={clipped ? "overflow-clip text-base" : "text-base"}
-        style={
-          clipped
-            ? { maxHeight: height, maskImage: clippedMessageFade, WebkitMaskImage: clippedMessageFade }
-            : undefined
-        }
-        onFocusCapture={() => {
-          if (clipped) setExpanded(true);
-        }}
-      >
-        <div ref={body} className="flow-root">
-          {children}
-        </div>
+  const fold = splitMiddleDrop(body);
+
+  function toggle() {
+    onToggle?.();
+    if (expanded && root.current && root.current.getBoundingClientRect().top < 0) {
+      root.current.closest("article, section, details")?.scrollIntoView({ block: "start" });
+    }
+    setExpanded((prev) => !prev);
+  }
+
+  if (!fold) {
+    return (
+      <div className={className}>
+        <ChannelMessageBody
+          body={body}
+          members={members}
+          className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
+          onMention={onMention}
+          onOpenTask={onOpenTask}
+        />
       </div>
-      {height !== undefined && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="-ml-2 px-2 text-sm text-muted-foreground"
-          aria-expanded={expanded}
-          aria-controls={id}
-          onClick={() => {
-            onToggle();
-            if (expanded && body.current && body.current.getBoundingClientRect().top < 0)
-              body.current.closest("article")?.scrollIntoView({ block: "start" });
-            setExpanded(!expanded);
-          }}
-        >
-          {expanded ? "Show less" : "Show more"}
-        </Button>
+    );
+  }
+
+  const omittedLabel =
+    fold.omittedLines > 0
+      ? `${fold.omittedLines} ${fold.omittedLines === 1 ? "line" : "lines"} omitted`
+      : `${fold.omittedChars} chars omitted`;
+
+  return (
+    <div ref={root} id={id} className={className}>
+      {expanded ? (
+        <>
+          <ChannelMessageBody
+            body={body}
+            members={members}
+            className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
+            onMention={onMention}
+            onOpenTask={onOpenTask}
+          />
+          <button
+            type="button"
+            aria-expanded={true}
+            aria-controls={id}
+            onClick={toggle}
+            className="mt-2 flex w-full items-center gap-2 text-left text-xs text-muted-foreground hover:text-foreground"
+          >
+            <span aria-hidden="true" className="h-px w-3 shrink-0 border-t border-dashed border-border" />
+            <span className="shrink-0 tabular-nums">Hide middle</span>
+            <span aria-hidden="true" className="h-px flex-1 border-t border-dashed border-border" />
+          </button>
+        </>
+      ) : (
+        <>
+          {fold.head && (
+            <ChannelMessageBody
+              body={fold.head}
+              members={members}
+              className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
+              onMention={onMention}
+              onOpenTask={onOpenTask}
+            />
+          )}
+          <button
+            type="button"
+            aria-expanded={false}
+            aria-controls={id}
+            onClick={toggle}
+            className="my-2 flex w-full items-center gap-2 text-left text-xs text-muted-foreground hover:text-foreground"
+          >
+            <span aria-hidden="true" className="h-px w-3 shrink-0 border-t border-dashed border-border" />
+            <span className="shrink-0 tabular-nums">⋯ {omittedLabel} · Show middle</span>
+            <span aria-hidden="true" className="h-px flex-1 border-t border-dashed border-border" />
+          </button>
+          {fold.tail && (
+            <ChannelMessageBody
+              body={fold.tail}
+              members={members}
+              className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
+              onMention={onMention}
+              onOpenTask={onOpenTask}
+            />
+          )}
+        </>
       )}
     </div>
   );

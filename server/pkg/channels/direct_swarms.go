@@ -24,8 +24,15 @@ type SwarmInstance struct {
 }
 
 type DirectPeer struct {
-	Handle  string `json:"handle"`
-	Working bool   `json:"working"`
+	Handle         string     `json:"handle"`
+	Working        bool       `json:"working"`
+	Status         string     `json:"status,omitempty"`
+	ProfileLabel   string     `json:"profile_label,omitempty"`
+	ChatID         *string    `json:"chat_id,omitempty"`
+	TurnCount      int        `json:"turn_count,omitempty"`
+	TurnStartedAt  *time.Time `json:"turn_started_at,omitempty"`
+	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
+	StatusReason   string     `json:"status_reason,omitempty"`
 }
 
 type DirectPost struct {
@@ -86,7 +93,17 @@ func (s *Store) VisibleSwarms(ctx context.Context, org, user string) ([]AgentSwa
 		result = append(result, sw)
 	}
 	rows, err := s.pool.Query(ctx, `SELECT i.swarm_id::text,i.id::text,i.slug,(SELECT workspace FROM swarm_workspace WHERE id=i.id),coalesce(i.task_id::text,''),
- (SELECT json_agg(json_build_object('handle',p.handle,'working',p.running OR p.pending_by IS NOT NULL) ORDER BY p.handle) FROM swarm_peers p WHERE p.instance_id=i.id),
+ (SELECT json_agg(json_build_object(
+  'handle',p.handle,
+  'working',p.running OR p.pending_by IS NOT NULL,
+  'status',CASE WHEN p.running OR p.pending_by IS NOT NULL THEN 'working' WHEN p.last_failed THEN 'failed' ELSE 'idle' END,
+  'profile_label',COALESCE(NULLIF(pr.label,''),pr.slug,''),
+  'chat_id',p.chat_id::text,
+  'turn_count',p.turn_count,
+  'turn_started_at',p.turn_started_at,
+  'last_activity_at',p.last_activity_at,
+  'status_reason',p.status_reason
+ ) ORDER BY p.handle) FROM swarm_peers p LEFT JOIN profiles pr ON pr.id=p.profile_id WHERE p.instance_id=i.id),
  (SELECT json_agg(json_build_object('author',m.author,'body',m.body,'created_at',m.created_at,'addressed_handles',m.addressed_handles) ORDER BY m.id) FROM swarm_posts m WHERE m.instance_id=i.id AND m.topic='')
  FROM swarm_instances i JOIN teams t ON t.id=i.team_id JOIN team_members tm ON tm.team_id=t.id
  WHERE NOT i.assigned AND tm.user_id=$2 AND t.org_id=$1 AND i.ended_at IS NULL ORDER BY i.created_at DESC`, org, user)
@@ -342,7 +359,7 @@ func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "UPDATE swarm_peers SET running=true,pending_by=NULL WHERE instance_id=$1 AND handle=$2", id, handle)
+		_, err = tx.Exec(ctx, "UPDATE swarm_peers SET running=true,pending_by=NULL,turn_count=turn_count+1,turn_started_at=now(),last_activity_at=now(),last_failed=false,status_reason='' WHERE instance_id=$1 AND handle=$2", id, handle)
 		return err
 	})
 	if err != nil {
@@ -355,6 +372,8 @@ func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 	meta := map[string]string{"swarm_instance_id": id, "machine_pool": pool}
 	prompt := directSwarmPrompt(handle, roster, instructions, updates, initial)
 	body := "The sender no longer has access to this participant."
+	failed := true
+	statusReason := "Access unavailable"
 	if d.store.inTeam(ctx, org, caller, team) && d.store.CanUserAccessProfile(ctx, org, caller, false, profileID, "") == nil {
 		res, runErr := d.runSwarmTurn(ctx, org, caller, profileID, slug, handle, chat, prompt, meta)
 		if crypto.IsUUID(res.ChatID) {
@@ -363,13 +382,18 @@ func (d *AgentDispatcher) runDirectPeer(org, id, handle string) {
 		body = swarmReply(res.FinalText)
 		if runErr != nil || res.Status == "failed" || res.Status == "cancelled" {
 			body = "The turn did not complete."
+			failed = true
+			statusReason = "Turn did not complete"
+		} else {
+			failed = false
+			statusReason = ""
 		}
 	}
 	err = db.WithTx(ctx, d.store.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT id FROM swarm_instances WHERE id=$1 FOR UPDATE", id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE swarm_peers SET running=false,chat_id=NULLIF($3,'')::uuid,consumed=$4 WHERE instance_id=$1 AND handle=$2`, id, handle, chat, seq); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE swarm_peers SET running=false,chat_id=NULLIF($3,'')::uuid,consumed=$4,turn_started_at=NULL,last_activity_at=now(),last_failed=$5,status_reason=$6 WHERE instance_id=$1 AND handle=$2`, id, handle, chat, seq, failed, statusReason); err != nil {
 			return err
 		}
 		if body == "" {

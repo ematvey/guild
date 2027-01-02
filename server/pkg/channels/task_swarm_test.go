@@ -1526,3 +1526,65 @@ func TestSwarmConversationMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskSwarmMemberLiveStateFields(t *testing.T) {
+	ctx := context.Background()
+	s, org, user, profile, _, _, execSQL := setupSwarmsFixture(t)
+	ch, err := s.Create(ctx, org, user, "live-state", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.CreateTask(ctx, org, user, true, ch.ID, channels.CreateTaskInput{Title: "Cut over search"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := s.AddSwarmMember(ctx, org, task.ID, channels.AddSwarmMemberInput{
+		ProfileID: profile,
+		Role:      channels.SwarmRoleWorker,
+		Handle:    "lead-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execSQL("INSERT INTO swarm_work(task_id, title, creator, owner_id, owner_handle) VALUES($1, 'Verify parity report', 'lead-1', $2, 'lead-1')", task.ID, member.ID)
+
+	claimed, ok, err := s.ClaimSwarmMemberForTurn(ctx, org, task.ID, member.ID)
+	if err != nil || !ok {
+		t.Fatalf("claim failed: ok=%v err=%v", ok, err)
+	}
+	if claimed.TurnStartedAt == nil || claimed.StatusReason != "" || claimed.CurrentFocus != "Verify parity report" {
+		t.Fatalf("unexpected claimed live fields: %+v", claimed)
+	}
+
+	paused, _, err := s.SetSwarmMemberStatusWithWakeups(ctx, org, user, true, task.ID, member.ID, channels.SwarmStatusPaused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.TurnStartedAt != nil || paused.StatusReason != "Paused with queued work" {
+		t.Fatalf("unexpected paused live fields: %+v", paused)
+	}
+
+	resumed, _, err := s.SetSwarmMemberStatusWithWakeups(ctx, org, user, true, task.ID, member.ID, channels.SwarmStatusIdle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.StatusReason != "" || resumed.TurnStartedAt != nil {
+		t.Fatalf("unexpected resumed live fields: %+v", resumed)
+	}
+
+	claimed2, ok, err := s.ClaimSwarmMemberForTurn(ctx, org, task.ID, member.ID)
+	if err != nil || !ok {
+		t.Fatalf("second claim failed: ok=%v err=%v", ok, err)
+	}
+	marked, err := s.MarkSwarmMemberFailedIfWorking(ctx, org, task.ID, member.ID, claimed2.TurnCount)
+	if err != nil || !marked {
+		t.Fatalf("mark failed: marked=%v err=%v", marked, err)
+	}
+	st, err := s.GetTaskSwarm(ctx, org, user, true, task.ID)
+	if err != nil || len(st.Members) != 1 {
+		t.Fatalf("get swarm: %+v %v", st, err)
+	}
+	if st.Members[0].Status != channels.SwarmStatusFailed || st.Members[0].StatusReason != "Turn failed" || st.Members[0].TurnStartedAt != nil {
+		t.Fatalf("unexpected failed live fields: %+v", st.Members[0])
+	}
+}

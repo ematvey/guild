@@ -48,3 +48,80 @@ it("restores an expanded file revision alongside chat", () => {
     expanded: true,
   });
 });
+
+it("renders current state posture, focus, halt reasons, and middle-dropped messages", () => {
+  const longBody = [
+    "Candidate passed staging checks.",
+    "",
+    "```text",
+    "step 1 ok",
+    "step 2 ok",
+    "step 3 ok",
+    "step 4 ok",
+    "step 5 ok",
+    "step 6 ok",
+    "step 7 ok",
+    "step 8 ok",
+    "```",
+    "",
+    "Ready for live cutover confirmation.",
+  ].join("\n");
+  const html = renderToStaticMarkup(
+    <SwarmRunView
+      view="activity"
+      route="activity"
+      peers={[
+        {
+          handle: "verifier-1",
+          working: false,
+          status: "idle",
+          turn_count: 4,
+          brief: "Verify search parity",
+        },
+        {
+          handle: "lead-1",
+          working: true,
+          status: "working",
+          turn_count: 9,
+          turn_started_at: new Date().toISOString(),
+          current_focus: "Reviewing parity report before cutover",
+        },
+        {
+          handle: "dba-1",
+          working: false,
+          status: "paused",
+          turn_count: 2,
+          status_reason: "Paused with queued work",
+        },
+      ]}
+      posts={[
+        {
+          id: "p1",
+          created_at: "2027-01-02T00:02:00Z",
+          author_label: "@lead-1",
+          sender_handle: "lead-1",
+          addressed_handles: [],
+          human_reply: true,
+          body: longBody,
+        },
+      ]}
+      display={(h) => h}
+      members={[]}
+      composerHeight={80}
+      mention={() => {}}
+      change={() => {}}
+      onTask={() => {}}
+    />,
+  );
+  expect(html).toContain("1 working");
+  expect(html).toContain("1 paused");
+  expect(html).toContain("1 idle");
+  expect(html).toContain("Reviewing parity report before cutover");
+  expect(html).toContain("Paused with queued work");
+  expect(html).toContain("Needs human reply");
+  expect(html).toContain("lines omitted · Show middle");
+  expect(html).toContain("Ready for live cutover confirmation.");
+  // Active working peer appears before paused and idle peers.
+  expect(html.indexOf("@lead-1")).toBeLessThan(html.indexOf("@dba-1"));
+  expect(html.indexOf("@dba-1")).toBeLessThan(html.indexOf("@verifier-1"));
+});

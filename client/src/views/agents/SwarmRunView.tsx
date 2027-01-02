@@ -1,12 +1,13 @@
 import { ResizeHandle, useResizableWidth } from "../../components/ResizeHandle";
-import { useLayoutEffect, useId, useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import { FadeText } from "@guild/ui/components/fade-text";
-import type { ChannelTask, TaskComment, TaskSwarmState } from "../../lib/api/channel-tasks";
+import type { ChannelTask, TaskComment, TaskSwarmState, TaskSwarmStatus } from "../../lib/api/channel-tasks";
 import type { SwarmWorkspace } from "../../lib/api/swarms";
 import type { ChannelMember } from "../../lib/api/channels";
 import { request } from "../../lib/api/request";
 import { TaskSharedWork } from "../channels/TaskSharedWork";
-import { ChannelMessageBody } from "../channels/ChannelMentions";
+import { formatTurnElapsed } from "./active-swarms";
+import { SwarmFoldedBody } from "./SwarmConversation";
 
 const panels = ["files", "team", "topics", "task", "closed"] as const;
 type View = "activity" | "chat";
@@ -26,8 +27,24 @@ export function panelRoute(route = "") {
   const panel = panels.find((x) => x === tab) ?? (base === "team" ? "team" : undefined);
   return { panel, key: decode(key), rev, expanded: size === "wide" };
 }
-type Post = Pick<TaskComment, "id" | "author_label" | "created_at" | "sender_handle" | "addressed_handles" | "body">;
-type Peer = { handle: string; working: boolean };
+type Post = Pick<
+  TaskComment,
+  "id" | "author_label" | "created_at" | "sender_handle" | "addressed_handles" | "body" | "human_reply"
+>;
+type Peer = {
+  id?: string;
+  handle: string;
+  working: boolean;
+  status?: TaskSwarmStatus;
+  profile_label?: string;
+  chat_id?: string | null;
+  turn_count?: number;
+  turn_started_at?: string | null;
+  last_activity_at?: string | null;
+  status_reason?: string;
+  current_focus?: string;
+  brief?: string;
+};
 type Props = {
   view: View;
   route?: string;
@@ -42,68 +59,64 @@ type Props = {
   workspace?: SwarmWorkspace;
   roster?: TaskSwarmState | null;
   onChat?: (id: string) => void;
+  onTogglePeerPause?: (memberId: string, nextPaused: boolean) => void;
   composerHeight: number;
   members: ChannelMember[];
   mention: (handle: string) => void;
   onTask: (id: string) => void;
   change: (v: string) => void;
 };
+const STATUS_RANK: Record<TaskSwarmStatus, number> = {
+  working: 0,
+  failed: 1,
+  paused: 2,
+  idle: 3,
+  done: 4,
+};
+function peerStatusLabel(status: TaskSwarmStatus) {
+  switch (status) {
+    case "working":
+      return "Working";
+    case "paused":
+      return "Paused";
+    case "done":
+      return "Stopped";
+    case "failed":
+      return "Failed";
+    default:
+      return "Idle";
+  }
+}
+function peerDotClass(status: TaskSwarmStatus) {
+  switch (status) {
+    case "working":
+      return "bg-blue-500";
+    case "paused":
+      return "bg-amber-500";
+    case "done":
+      return "bg-emerald-500";
+    case "failed":
+      return "bg-destructive";
+    default:
+      return "bg-muted-foreground/50";
+  }
+}
+function peerStatusTextClass(status: TaskSwarmStatus) {
+  switch (status) {
+    case "working":
+      return "working-shimmer font-medium";
+    case "paused":
+      return "text-amber-600 dark:text-amber-400 font-medium";
+    case "done":
+      return "text-emerald-600 dark:text-emerald-400";
+    case "failed":
+      return "text-destructive font-medium";
+    default:
+      return "text-muted-foreground";
+  }
+}
 const clock = (stamp: string) => new Date(stamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const label = "text-xs font-medium text-muted-foreground";
-export const clippedMessageFade = "linear-gradient(to bottom, black calc(100% - 1.65em), transparent)";
-
-function FoldedMessage({
-  children,
-  body,
-  members,
-  mention,
-  onTask,
-}: Pick<Props, "members" | "mention" | "onTask"> & { children: ReactNode; body: string }) {
-  const [open, setOpen] = useState(false);
-  const id = useId();
-  const content = useRef<HTMLDivElement>(null);
-  const [long, setLong] = useState(false);
-  useLayoutEffect(() => {
-    const message = content.current?.firstElementChild;
-    if (!message) return;
-    const measure = () => setLong(message.scrollHeight > parseFloat(getComputedStyle(message).lineHeight) * 2 + 1);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(message);
-    return () => observer.disconnect();
-  }, [body]);
-  const clipped = long && !open;
-  return (
-    <div className="relative min-w-0 border-b border-border/50 py-3">
-      <button
-        type="button"
-        className="flex w-full items-baseline gap-2 text-left text-xs disabled:cursor-default aria-[expanded=false]:after:absolute aria-[expanded=false]:after:inset-0 aria-[expanded=false]:after:z-10"
-        disabled={!long}
-        aria-expanded={long ? open : undefined}
-        aria-controls={id}
-        aria-description={clipped ? excerpt(body) : undefined}
-        onClick={() => setOpen(!open)}
-      >
-        {children}
-      </button>
-      <div
-        ref={content}
-        id={id}
-        inert={clipped}
-        className="mt-1"
-        style={clipped ? { maskImage: clippedMessageFade, WebkitMaskImage: clippedMessageFade } : undefined}
-      >
-        <ChannelMessageBody
-          body={body}
-          members={members}
-          onMention={mention}
-          onOpenTask={onTask}
-          className={`[&>:first-child]:mt-0 [&>:last-child]:mb-0 ${clipped ? "max-h-[2lh] overflow-clip" : ""}`}
-        />
-      </div>
-    </div>
-  );
-}
 export function exchanges(posts: Post[]) {
   const groups: Post[][] = [];
   for (const p of posts) {
@@ -210,6 +223,7 @@ export function SwarmRunView(props: Props) {
     task,
     roster,
     onChat,
+    onTogglePeerPause,
     composerHeight,
     members,
     mention,
@@ -233,23 +247,46 @@ export function SwarmRunView(props: Props) {
   function go(next: string, item = "", revision = "", wide = false, main = view) {
     change([main, next, encode(item), revision, wide ? "wide" : ""].join(":").replace(/:+$/, ""));
   }
+  const [nowCompact, setNowCompact] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const effectiveStatus = (p: Peer): TaskSwarmStatus => {
+    const base = p.status ?? (p.working ? "working" : "idle");
+    if (roster?.paused && base === "working") return "paused";
+    return base;
+  };
+  const orderedPeers = peers.slice().sort((a, b) => STATUS_RANK[effectiveStatus(a)] - STATUS_RANK[effectiveStatus(b)]);
+  const hasWorkingTimer = orderedPeers.some((p) => effectiveStatus(p) === "working" && Boolean(p.turn_started_at));
+  useEffect(() => {
+    if (!hasWorkingTimer) return;
+    setNowTick(Date.now());
+    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [hasWorkingTimer]);
+
   const files = w?.files ?? [];
   const file = files.find((f) => f.path === key);
   const topics = groupBy(w?.topics ?? [], (p) => p.topic);
+  const lastHumanAt = posts.reduce(
+    (max, p) => (!p.sender_handle ? Math.max(max, Date.parse(p.created_at) || 0) : max),
+    0,
+  );
+  const pending = new Set(task?.unread_mentions?.map((m) => m.comment_id));
+  const alerts = posts.filter(
+    (p) => pending.has(p.id) || (Boolean(p.human_reply) && (Date.parse(p.created_at) || 0) > lastHumanAt),
+  );
+  const alertIds = new Set(alerts.map((p) => p.id));
   const byAuthor = groupBy(
-    posts.filter((p) => !task?.unread_mentions?.some((m) => m.comment_id === p.id)),
+    posts.filter((p) => !alertIds.has(p.id)),
     (p) => p.sender_handle,
   );
   const handles = Array.from(
     new Set([...posts.flatMap((p) => (p.sender_handle ? [p.sender_handle] : [])), ...peers.map((p) => p.handle)]),
   );
   const color = (h: string) => `var(--chart-${1 + (Math.max(0, handles.indexOf(h)) % 6)})`;
-  const pending = new Set(task?.unread_mentions?.map((m) => m.comment_id));
-  const alerts = posts.filter((p) => pending.has(p.id));
   const postIds = new Set(posts.map((p) => p.id));
   const work = activity.filter((p) => !p.swarm_message && !postIds.has(p.id));
   const entries = [
-    ...exchanges(posts.filter((p) => !pending.has(p.id))).map((group) => ({
+    ...exchanges(posts.filter((p) => !alertIds.has(p.id))).map((group) => ({
       kind: "post" as const,
       time: group.at(-1)!.created_at,
       group,
@@ -261,84 +298,200 @@ export function SwarmRunView(props: Props) {
   function update(p: Post) {
     const h = p.sender_handle;
     return (
-      <FoldedMessage key={p.id} body={p.body} members={members} mention={mention} onTask={onTask}>
-        <span className="font-semibold" style={{ color: h ? color(h) : undefined }}>
-          {h ? display(h) : p.author_label}
-        </span>
-        <FadeText className="min-w-0 flex-1 text-muted-foreground">
-          {p.addressed_handles?.length ? `→ ${p.addressed_handles.map(display).join(", ")}` : "Everyone"}
-        </FadeText>
-        <time className="shrink-0 tabular-nums text-muted-foreground">{clock(p.created_at)}</time>
-      </FoldedMessage>
+      <article key={p.id} className="min-w-0 border-b border-border/50 py-3">
+        <div className="mb-1 flex items-baseline gap-2 text-xs">
+          <span className="font-semibold" style={{ color: h ? color(h) : undefined }}>
+            {h ? display(h) : p.author_label}
+          </span>
+          <FadeText className="min-w-0 flex-1 text-muted-foreground">
+            {p.human_reply
+              ? "→ You"
+              : p.addressed_handles?.length
+                ? `→ ${p.addressed_handles.map(display).join(", ")}`
+                : "Everyone"}
+          </FadeText>
+          <time className="shrink-0 tabular-nums text-muted-foreground">{clock(p.created_at)}</time>
+        </div>
+        <SwarmFoldedBody
+          body={p.body}
+          members={members}
+          onMention={mention}
+          onOpenTask={onTask}
+          className="text-base"
+        />
+      </article>
     );
   }
-  function lane({ handle: h, working }: Peer, compact = false, stacked = false) {
+  function peerFocusLine(p: Peer, status: TaskSwarmStatus, latest?: Post, published?: FileInfo) {
+    if ((status === "paused" || status === "failed" || status === "done") && p.status_reason) {
+      return p.status_reason;
+    }
+    if (p.current_focus) return p.current_focus;
+    if (latest) return excerpt(latest.body);
+    if (p.brief) return excerpt(p.brief);
+    if (published) return `Published ${published.path}`;
+    return status === "working" ? "Running active turn" : "Waiting for next message";
+  }
+  function stateCountsSummary() {
+    const counts: Record<TaskSwarmStatus, number> = { working: 0, failed: 0, paused: 0, idle: 0, done: 0 };
+    for (const p of orderedPeers) counts[effectiveStatus(p)]++;
+    const items: { key: string; dot: string; text: string; cls: string }[] = [];
+    if (roster?.paused)
+      items.push({
+        key: "swarm-paused",
+        dot: "bg-amber-500",
+        text: "Swarm paused",
+        cls: "text-amber-600 dark:text-amber-400 font-medium",
+      });
+    if (counts.working)
+      items.push({
+        key: "working",
+        dot: "bg-blue-500",
+        text: `${counts.working} working`,
+        cls: "text-foreground font-medium",
+      });
+    if (counts.failed)
+      items.push({
+        key: "failed",
+        dot: "bg-destructive",
+        text: `${counts.failed} failed`,
+        cls: "text-destructive font-medium",
+      });
+    if (counts.paused && !roster?.paused)
+      items.push({
+        key: "paused",
+        dot: "bg-amber-500",
+        text: `${counts.paused} paused`,
+        cls: "text-amber-600 dark:text-amber-400",
+      });
+    if (counts.idle)
+      items.push({
+        key: "idle",
+        dot: "bg-muted-foreground/50",
+        text: `${counts.idle} idle`,
+        cls: "text-muted-foreground",
+      });
+    if (counts.done)
+      items.push({
+        key: "done",
+        dot: "bg-emerald-500",
+        text: `${counts.done} stopped`,
+        cls: "text-emerald-600 dark:text-emerald-400",
+      });
+    return items;
+  }
+  function lane(p: Peer, compact = false, stacked = false) {
+    const h = p.handle;
     const m = roster?.members.find((m) => m.handle === h);
-    const latest = byAuthor.get(h)?.at(-1);
+    const latest = byAuthor.get(h)?.at(-1) ?? posts.filter((x) => x.sender_handle === h).at(-1);
     const published = files.find((f) => f.author.replace(/^@/, "") === h);
-    const status = roster?.paused ? "paused" : (m?.status ?? (working ? "working" : "idle"));
-    const name = (
-      <button
-        className="flex min-w-0 items-center gap-1.5 py-1 font-semibold"
-        style={{ color: color(h) }}
-        onClick={() => go("team", h)}
-      >
-        <span
-          className={`size-1.5 shrink-0 rounded-full ${status === "working" ? "bg-current" : "border border-current"}`}
-        />
-        <FadeText>@{display(h)}</FadeText>
-      </button>
+    const status = effectiveStatus(p);
+    const elapsed = status === "working" ? formatTurnElapsed(p.turn_started_at ?? m?.turn_started_at, nowTick) : "";
+    const turns = p.turn_count ?? m?.turn_count;
+    const lastTime = p.last_activity_at ?? m?.last_activity_at ?? latest?.created_at;
+    const chatId = p.chat_id ?? m?.chat_id;
+    const memberId = p.id ?? m?.id;
+    const focus = peerFocusLine(p, status, latest, published);
+    const canPauseToggle = Boolean(
+      onTogglePeerPause && memberId && !roster?.paused && (status === "working" || status === "paused"),
     );
-    if (compact)
+
+    if (compact) {
       return (
-        <div key={h} className="shrink-0">
-          {name}
-        </div>
+        <button
+          key={h}
+          type="button"
+          className="flex shrink-0 items-center gap-1.5 py-1 text-xs"
+          onClick={() => go("team", h)}
+        >
+          <span className={`size-1.5 shrink-0 rounded-full ${peerDotClass(status)}`} />
+          <span className="font-semibold" style={{ color: color(h) }}>
+            @{display(h)}
+          </span>
+          <span className={peerStatusTextClass(status)}>
+            {elapsed ? `${peerStatusLabel(status)} ${elapsed}` : peerStatusLabel(status).toLowerCase()}
+          </span>
+        </button>
       );
+    }
+
+    const dimmed = status === "idle" || status === "done";
     return (
       <section
         key={h}
         className={
           stacked
-            ? "min-w-0 border-b border-border/60 py-3 first:pt-0 last:border-0"
-            : "min-w-0 flex-[1_0_12rem] border-t-2 py-1"
+            ? `min-w-0 border-b border-border/60 py-2.5 first:pt-0 last:border-0 ${dimmed ? "opacity-80" : ""}`
+            : `min-w-0 border-b border-border/45 px-5 py-2 last:border-0 ${dimmed ? "opacity-80" : ""}`
         }
-        style={stacked ? undefined : { borderColor: color(h) }}
       >
-        <div className="flex items-center justify-between gap-2">
-          {name}
+        <div className="flex items-center gap-2 text-xs">
+          <span className={`size-1.5 shrink-0 rounded-full ${peerDotClass(status)}`} />
           <button
-            className="px-2 text-muted-foreground hover:text-foreground"
-            aria-label={`Address ${display(h)}`}
-            onClick={() => {
-              if (narrow()) change(view);
-              mention(h);
-            }}
-          >
-            @
-          </button>
-        </div>
-        <div className={label}>
-          {status}
-          {m && ` · ${countLabel(m.turn_count, "turn")}`}
-          {latest && ` · ${clock(latest.created_at)}`}
-        </div>
-        <div className="my-1 max-h-[3em] overflow-hidden text-xs leading-normal [overflow-wrap:anywhere]">
-          {latest ? excerpt(latest.body) : published ? "Shared a file" : "No shared messages"}
-        </div>
-        {published && (
-          <button
-            className="block w-full text-left font-mono text-xs"
+            type="button"
+            className="shrink-0 font-semibold hover:underline"
             style={{ color: color(h) }}
-            onClick={() => go("files", published.path)}
+            onClick={() => go("team", h)}
           >
-            <FadeText>↳ {published.path}</FadeText>
+            @{display(h)}
           </button>
-        )}
+          <span className={`shrink-0 ${peerStatusTextClass(status)}`}>
+            {peerStatusLabel(status)}
+            {elapsed ? ` ${elapsed}` : ""}
+          </span>
+          <FadeText className="min-w-0 flex-1 text-muted-foreground">
+            {[p.profile_label || m?.profile_label, turns ? `${turns}t` : "", lastTime ? clock(lastTime) : ""]
+              .filter(Boolean)
+              .join(" · ")}
+          </FadeText>
+          <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+            <button
+              type="button"
+              className="hover:text-foreground"
+              aria-label={`Address ${display(h)}`}
+              onClick={() => {
+                if (narrow()) change(view);
+                mention(h);
+              }}
+            >
+              @
+            </button>
+            {canPauseToggle && (
+              <button
+                type="button"
+                className="hover:text-foreground"
+                onClick={() => onTogglePeerPause?.(memberId!, status === "working")}
+              >
+                {status === "paused" ? "Resume" : "Pause"}
+              </button>
+            )}
+            {chatId && onChat && (
+              <button type="button" className="hover:text-foreground" onClick={() => onChat(chatId)}>
+                Thread ↗
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="mt-0.5 flex items-baseline gap-2 pl-3.5 text-xs">
+          <FadeText className="min-w-0 flex-1 text-foreground/90" title={focus}>
+            {focus}
+          </FadeText>
+          {published && (
+            <button
+              type="button"
+              className="shrink-0 font-mono text-xs text-muted-foreground underline decoration-foreground/25 underline-offset-2 hover:text-foreground"
+              onClick={() => go("files", published.path)}
+            >
+              {published.path}
+            </button>
+          )}
+        </div>
       </section>
     );
   }
   const selected = roster?.members.find((m) => m.handle === key);
+  const selectedPeer = orderedPeers.find((p) => p.handle === key);
+  const summaryItems = stateCountsSummary();
   const working = peers.filter((p) => p.working).length;
   const inspectorOpen = !!panel && panel !== "closed";
   const tabs = ["files", "team", "topics", ...(task ? ["task"] : [])];
@@ -372,16 +525,19 @@ export function SwarmRunView(props: Props) {
       </div>
       {alerts.map((p) => (
         <section key={p.id} className="mb-3 border-l-2 border-amber-500 pl-3">
-          <div className={label}>Mentioned you · {clock(p.created_at)}</div>
+          <div className={label}>
+            {pending.has(p.id) ? "Mentioned you" : "Needs human reply"} · {clock(p.created_at)}
+          </div>
           {update(p)}
-          <button
-            className="py-1 text-xs text-blue-500"
-            onClick={() => {
-              if (p.sender_handle) mention(p.sender_handle);
-            }}
-          >
-            {p.sender_handle ? `Reply to @${display(p.sender_handle)}` : ""}
-          </button>
+          {p.sender_handle && (
+            <button
+              type="button"
+              className="py-1 text-xs font-medium text-foreground underline decoration-foreground/30 underline-offset-2 hover:decoration-foreground"
+              onClick={() => mention(p.sender_handle!)}
+            >
+              Reply to @{display(p.sender_handle)}
+            </button>
+          )}
         </section>
       ))}
       {!entries.length && !alerts.length && <p className={label}>Waiting for the first update</p>}
@@ -493,12 +649,14 @@ export function SwarmRunView(props: Props) {
               >
                 Address @{display(key)}
               </button>
-              {selected?.chat_id && onChat && <button onClick={() => onChat(selected.chat_id!)}>Open thread →</button>}
+              {(selected?.chat_id ?? selectedPeer?.chat_id) && onChat && (
+                <button onClick={() => onChat((selected?.chat_id ?? selectedPeer?.chat_id)!)}>Open thread →</button>
+              )}
             </div>
             {(byAuthor.get(key) ?? []).slice().reverse().map(update)}
           </>
         ) : (
-          peers.map((p) => lane(p, false, true))
+          orderedPeers.map((p) => lane(p, false, true))
         ))}
       {tab === "topics" &&
         (!topics.size ? (
@@ -511,10 +669,19 @@ export function SwarmRunView(props: Props) {
               </button>
               {key === name &&
                 items.map((p, i) => (
-                  <FoldedMessage key={p.time + i} body={p.body} members={members} mention={mention} onTask={onTask}>
-                    <FadeText className="min-w-0 flex-1">{p.author}</FadeText>
-                    <time className="shrink-0 tabular-nums text-muted-foreground">{clock(p.time)}</time>
-                  </FoldedMessage>
+                  <article className="border-t border-border/45 py-2.5" key={p.time + i}>
+                    <div className="mb-1 flex items-baseline gap-2 text-xs">
+                      <FadeText className="min-w-0 flex-1 font-medium">{p.author}</FadeText>
+                      <time className="shrink-0 tabular-nums text-muted-foreground">{clock(p.time)}</time>
+                    </div>
+                    <SwarmFoldedBody
+                      body={p.body}
+                      members={members}
+                      onMention={mention}
+                      onOpenTask={onTask}
+                      className="text-base"
+                    />
+                  </article>
                 ))}
             </section>
           ))
@@ -537,14 +704,41 @@ export function SwarmRunView(props: Props) {
   return (
     <div className="@container flex min-h-0 min-w-0 flex-1 flex-col text-sm">
       <div ref={root} className="flex min-h-0 flex-1 flex-col [--single:1] @3xl:[--single:0]">
+        {orderedPeers.length > 0 && (
+          <section aria-label="Current swarm state" className="hidden shrink-0 border-b border-border/60 @3xl:block">
+            <div className="flex items-center justify-between gap-3 px-5 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                {summaryItems.map((item) => (
+                  <span key={item.key} className={`inline-flex items-center gap-1.5 tabular-nums ${item.cls}`}>
+                    <span className={`size-1.5 shrink-0 rounded-full ${item.dot}`} />
+                    {item.text}
+                  </span>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="text-muted-foreground hover:text-foreground"
+                onClick={() => setNowCompact((prev) => !prev)}
+              >
+                {nowCompact ? "Show state" : "Compact"}
+              </button>
+            </div>
+            {nowCompact ? (
+              <div data-scrollable className="flex gap-4 overflow-x-auto border-t border-border/45 px-5 py-1.5">
+                {orderedPeers.map((p) => lane(p, true))}
+              </div>
+            ) : (
+              <div data-scrollable className="max-h-52 overflow-y-auto border-t border-border/45">
+                {orderedPeers.map((p) => lane(p))}
+              </div>
+            )}
+          </section>
+        )}
         <div
           data-scrollable
-          className="hidden shrink-0 gap-4 overflow-x-auto border-b border-border/60 px-5 py-3 @3xl:flex"
+          className="flex shrink-0 items-center gap-3 overflow-x-auto px-4 pt-1.5 text-xs @3xl:hidden"
         >
-          {peers.map((p) => lane(p))}
-        </div>
-        <div data-scrollable className="flex shrink-0 gap-4 overflow-x-auto px-4 pt-1 text-xs @3xl:hidden">
-          {peers.map((p) => lane(p, true))}
+          {orderedPeers.map((p) => lane(p, true))}
         </div>
         <nav
           data-scrollable

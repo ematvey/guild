@@ -206,6 +206,9 @@ export interface TaskSwarmMember {
   harness: string;
   machine_id: string;
   turn_count: number;
+  turn_started_at?: string | null;
+  status_reason?: string;
+  current_focus?: string;
   last_activity_at: string;
   created_at: string;
   updated_at: string;
