@@ -325,3 +325,14 @@ session bearer. A native admin session can use these routes under `/api/v1/admin
 | DELETE /teams/{id}/members/{userId} | Remove a member |
 
 The admin socket sends the user and team lists in `admin_identity.directory`.
+
+## Swarm idle events
+
+`GET /api/v1/swarm-instances/{instanceID}/idle` returns the current idle
+event or `{}` when there is no current handoff. Assigned instances require
+Task read access. Direct instances require Team membership. The event has
+`event` (`swarm.idle`), `id`, `instance_id`, `idle_at`, and nullable
+`controller_status`, `task_id` and `task_status`. External controllers
+deduplicate on `id`. A coordinator's card status event carries
+`metadata.swarm_event_id` and `metadata.status`. Idle alone establishes
+no outcome.

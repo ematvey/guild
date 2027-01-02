@@ -110,6 +110,14 @@ func isInternalRunSource(src string) bool {
 	}
 }
 
+type controllerEventKey struct{}
+
+// WithControllerEvent gives retries of a trusted controller wake the same
+// durable command ID. Public run metadata cannot choose command IDs.
+func WithControllerEvent(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, controllerEventKey{}, id)
+}
+
 func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slug, text string, attachments []string, unattended bool, metadata map[string]string, principal *runtime.PrincipalInfo) (*threads.TurnCommand, *runtime.ProfileRow, error) {
 	profile, err := a.Store.Runtime.ResolveRunProfile(ctx, org, slug)
 	if err != nil {
@@ -349,8 +357,12 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 			projectID = &pid
 		}
 	}
+	messageID, _ := ctx.Value(controllerEventKey{}).(string)
+	if !crypto.IsUUID(messageID) {
+		messageID = crypto.UUIDv7()
+	}
 	command, err := a.Ingress.Submit(ctx, chat, SubmitRequest{
-		MessageID: crypto.UUIDv7(), OrgID: org, UserID: user, ChatID: chat, Kind: "headless_run",
+		MessageID: messageID, OrgID: org, UserID: user, ChatID: chat, Kind: "headless_run",
 		Text: text, Principal: principal, ProfileID: &profile.ID, ProjectID: projectID, ModelOverride: modelOverride, AttachmentIDs: attachments, Unattended: unattended, Metadata: metadata,
 	})
 	if err != nil {

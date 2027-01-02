@@ -5,25 +5,26 @@ from common import accepted_submission, build_container_prompt
 
 class SubmissionTests(unittest.TestCase):
     def test_submission(self):
-        member = dict(id="peer", status="idle")
-        swarm = dict(task_id="task", members=[member])
-        comment = dict(task_id="task", sender_member_id="peer", body="SUBMIT trial")
-        def accept(c):
-            return accepted_submission("task", "trial", swarm, [c])
+        task = dict(id="task", source_message_id="root", coordinator_profile_id="controller", status="needs_review")
+        swarm = dict(task_id="task", workspace={"id": "team"})
+        idle = dict(id="cycle", event="swarm.idle", instance_id="team", task_id="task",
+                    task_status="needs_review", controller_status="completed")
+        event = dict(task_id="task", author_profile_id="controller", kind="event",
+                     metadata=dict(swarm_event_id="cycle", status="needs_review"))
 
-        self.assertIs(accept(comment), comment)
-        for change in [dict(sender_member_id=None), dict(sender_member_id="other"),
-                       dict(task_id="other"), dict(body="SUBMIT other"),
-                       dict(body="Planning to SUBMIT trial"), dict(body="done")]:
-            self.assertIsNone(accept(comment | change))
-        for change in [dict(status="working"), dict(pending_wakeup=True)]:
-            swarm["members"] = [member, dict(id="other", status="idle") | change]
-            self.assertIsNone(accept(comment))
+        def accept(t=task, i=idle, c=event):
+            return accepted_submission("task", "root", "controller", t, swarm, i, [c])
 
-    def test_only_swarm_receives_submission_protocol(self):
-        for mode in ("single", "swarm"):
-            prompt = build_container_prompt("Task", "trial", "/app", mode=mode)
-            self.assertEqual("SUBMIT trial" in prompt, mode == "swarm")
+        self.assertIs(accept(), event)
+        for change in [dict(source_message_id="other"), dict(status="done"), dict(coordinator_profile_id="peer")]:
+            self.assertIsNone(accept(t=task | change))
+        for change in [dict(id="old"), dict(controller_status="running"), dict(instance_id="other"), dict(task_id="other")]:
+            self.assertIsNone(accept(i=idle | change))
+        for change in [dict(author_profile_id="peer"), dict(kind="comment"), dict(metadata={})]:
+            self.assertIsNone(accept(c=event | change))
+
+    def test_peers_do_not_submit(self):
+        self.assertNotIn("SUBMIT", build_container_prompt("Task", "trial", "/app", mode="swarm"))
 
     def test_configurable_submission_authority(self):
         from setup_eval_swarm import _profile_specs
@@ -31,5 +32,6 @@ class SubmissionTests(unittest.TestCase):
         for prefix in ("eval-", "eval-guild-"):
             for role in ("operator", "verifier", "lead"):
                 blocked = specs[prefix + role].get("mcp_policy", {}).get("tool_denylist", [])
-                self.assertEqual("guild-tools:task_comment_post" in blocked, role != "lead")
+                self.assertIn("guild-tools:task_comment_post", blocked)
+                self.assertIn("guild-tools:channel_task_update", blocked)
                 self.assertNotIn("guild-tools:swarm_files", blocked)

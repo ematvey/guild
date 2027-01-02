@@ -718,6 +718,11 @@ func (m *SwarmMonitor) loadTurnFinalAssistantText(ctx context.Context, chatID, t
 
 // Run executes SweepOnce on a ticker until ctx is cancelled.
 func (m *SwarmMonitor) Run(ctx context.Context) {
+	if m != nil {
+		if d, ok := m.dispatcher.(*AgentDispatcher); ok && d != nil && d.runner != nil {
+			go d.monitorIdle(ctx)
+		}
+	}
 	if m == nil {
 		return
 	}

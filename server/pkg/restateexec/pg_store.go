@@ -456,7 +456,7 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 			Principal: resolvedPrincipal, ProfileID: profile.ID, ProfileSlug: profile.Slug, SubagentRole: subagentRole,
 			RuntimeKind: profile.RuntimeKind, SessionMode: sessionMode,
 			ExternalHarness: profile.ExternalHarness, MachinePool: machinePool,
-			CanInvoke: profile.CanInvoke,
+			CanInvoke:         profile.CanInvoke,
 			PricePerMTokInUSD: pricePerMTokInUSD, PricePerMTokOutUSD: pricePerMTokOutUSD,
 			Policy: profileToolPolicy(profile.MCPPolicy, in)}
 		out.ResolvedProfileID = profile.ID
@@ -644,6 +644,19 @@ func (s *PGStore) prepareAdmit(ctx context.Context, in SubmitRequest) (runtime.R
 func validateSwarmAdmissionTx(ctx context.Context, tx pgx.Tx, in SubmitRequest) error {
 	if in.Metadata == nil {
 		return nil
+	}
+	if in.Metadata["swarm_event"] == "swarm.idle" {
+		var current string
+		err := tx.QueryRow(ctx, `SELECT a.event_id::text FROM swarm_activity a JOIN channel_tasks t ON t.swarm_instance_id=a.instance_id
+     JOIN users u ON u.id=t.created_by_user_id AND u.org_id=t.org_id AND u.active
+     WHERE a.event_id=$1 AND t.id=$2 AND t.org_id=$3 AND t.coordinator_profile_id=$4 AND u.id=$5
+     AND t.deleted_at IS NULL AND NOT t.swarm_paused AND a.idle_at IS NOT NULL
+     AND NOT EXISTS (SELECT FROM swarm_busy b WHERE b.instance_id=a.instance_id)
+     FOR UPDATE OF a`, in.MessageID, in.Metadata["task_id"], in.OrgID, in.ProfileID, in.UserID).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return badRequest("swarm idle event superseded", 409)
+		}
+		return err
 	}
 	memberID := strings.TrimSpace(in.Metadata["swarm_member_id"])
 	taskID := strings.TrimSpace(in.Metadata["task_id"])

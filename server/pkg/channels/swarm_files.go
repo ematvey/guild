@@ -132,11 +132,11 @@ func notifySwarmWorkspace(ctx context.Context, tx pgx.Tx, org, id string) error 
 	return nil
 }
 
-func (h *Handler) readSwarmFile(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) authorizeInstance(w http.ResponseWriter, r *http.Request) (Caller, bool) {
 	c, ok := h.caller(r.Context())
 	if !ok {
 		writeError(w, errForbidden("Access denied"))
-		return
+		return Caller{}, false
 	}
 	ctx := r.Context()
 	id := r.PathValue("instanceID")
@@ -144,17 +144,27 @@ func (h *Handler) readSwarmFile(w http.ResponseWriter, r *http.Request) {
 	var assigned bool
 	if !crypto.IsUUID(id) || h.store.pool.QueryRow(ctx, `SELECT i.assigned,coalesce(i.task_id::text,''),coalesce(i.team_id::text,'') FROM swarm_instances i JOIN agent_swarms a ON a.id=i.swarm_id WHERE i.id=$1 AND a.org_id=$2 AND i.ended_at IS NULL`, id, c.OrgID).Scan(&assigned, &task, &team) != nil {
 		writeError(w, errNotFound("Unavailable swarm"))
-		return
+		return Caller{}, false
 	}
 	if assigned {
 		if _, err := h.store.GetTaskByID(ctx, c.OrgID, c.UserID, c.IsAdmin, task); err != nil {
 			writeError(w, err)
-			return
+			return Caller{}, false
 		}
 	} else if !h.store.inTeam(ctx, c.OrgID, c.UserID, team) {
 		writeError(w, errForbidden("Team membership required"))
+		return Caller{}, false
+	}
+	return c, true
+}
+
+func (h *Handler) readSwarmFile(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.authorizeInstance(w, r)
+	if !ok {
 		return
 	}
+	ctx := r.Context()
+	id := r.PathValue("instanceID")
 	var result gitmemory.Result
 	err := db.WithTx(ctx, h.store.pool, func(tx pgx.Tx) error {
 		var head, key string

@@ -2,7 +2,7 @@
 
 Harbor-based evaluation harness comparing **Single Agent** baselines (`pi-single`, `guild-single`) against **Guild Swarms** (`pi-swarm`, `guild-swarm`) on **Terminal-Bench 4.1** (`terminal-bench/terminal-bench@latest`), strictly constrained to local DeepSeek (`deepseek-v4.1-flash`).
 
-The swarm exports public conversation history in `swarm_comments.json` and card activity in `task_comments.json`. The summary records the submitting member, comment ID, actual turn count and private message count. Private message bodies are excluded. Task status alone never submits a trial.
+The swarm exports public conversation history in `swarm_comments.json` and card activity in `task_comments.json`. The coordinator reviews evidence on `swarm.idle` and moves the card to `needs_review` to release the original container to Harbor. The harness checks the channel root, controller identity, completed controller turn, current instance and matching status event. The summary records the coordinator, event IDs, peer turn count and private message count. Private message bodies are excluded. Task status alone never submits a trial.
 
 Every swarm trial gets a disposable verification container from the immutable trial image. It starts without the primary container’s writable layer, host mounts or network access. The verifier can reconstruct deliverables there. Harbor grades only the primary container. The harness records member-thread usage separately from the channel coordinator. Unknown local pricing remains unset.
 
