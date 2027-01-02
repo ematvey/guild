@@ -247,9 +247,9 @@ does not transfer ownership. Guild retires an assigned instance on reassignment
 or Task deletion. Deleting an instance removes its channels and enqueues its Git
 archive for deletion.
 
-Participants use `swarm_channel` to publish to named topics without waking peers.
+Participants use `swarm_channel` to publish to flat named channels without waking peers.
 All participants can discover, read and search these posts. Each Thread has its
-own read position per topic. Reading advances that position. Search leaves it
+own read position per channel. Reading advances that position. Search leaves it
 unchanged. Subscriptions add unread counts to the next Turn without injecting the
 bodies. Directed requests and private messages remain in the main conversation
 and their existing audiences apply.
@@ -263,18 +263,18 @@ repository. Each direct instance and each Task assignment has its own repository
 in `memory_repos` (`scope = 'swarm'`), sharing the same Git-backed object-storage
 engine and lock-free optimistic CAS as Profile memory (`scope = 'profile'`).
 A Task link does not combine repositories. Private Profile memory stays separate.
-Run viewers see the shared file index, named topics, and live participant state
+Run viewers see the shared file index, flat channels, and live participant state
 over the member socket. Reading a file revision requires access to the assigned
 Task or membership in the direct instance Team. Both task-assigned and direct
 swarm participants report their live status, profile label, Thread ID, turn
 count, active turn start time, last activity time, halt reason when paused,
 stopped or failed, and active focus when present. The run workspace displays
-this live team posture in the right-side inspector alongside files, topics, and
+this live team posture in the right-side inspector alongside files, channels, and
 any linked Task so the conversation stream retains full vertical space. On a
 Task card or drawer, an assigned Swarm appears as one opaque actor with
 aggregate status and an action to open the Swarm workspace rather than exposing
 internal participants inline. Activity combines shared exchanges, file updates,
-topics and Task events. Directed exchanges fold together. Large messages fold by
+channels and Task events. Directed exchanges fold together. Large messages fold by
 omitting the middle while keeping the opening context and closing outcome
 visible. Unread mentions and unanswered human-addressed replies appear
 separately. Chat retains individual posts. The inspector reads revisions from
@@ -309,7 +309,7 @@ session across requests. Swarm execution has no turn budget.
 
 Active swarms lists accessible direct and task-assigned conversations, including
 those waiting for messages. Each entry opens the unified conversation, live
-roster, shared files, and `#topics` workspace; any linked Task opens separately.
+roster, shared files, and `#channels` workspace; any linked Task opens separately.
 
 When a Swarm instance is linked or assigned to a Task, Guild injects the Task
 summary (key, title, brief, and card-writing rights) into the peer’s prompt

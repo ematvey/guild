@@ -29,7 +29,7 @@ import { SwarmFoldedBody } from "./SwarmConversation";
 import { SwarmMemberEditor, memberInputFromPeer, type Choice } from "./SwarmMemberEditor";
 import { CompactMarkdownEditor } from "../spaces/editor/CompactMarkdownEditor";
 
-const panels = ["files", "team", "topics", "settings", "task", "closed"] as const;
+const panels = ["files", "team", "channels", "settings", "task", "closed"] as const;
 const ADD_PARTICIPANT_ROUTE_KEY = "+add";
 type View = "activity" | "chat";
 export function resolveView(value?: string): View {
@@ -44,7 +44,8 @@ function decode(value: string) {
   }
 }
 export function panelRoute(route = "") {
-  const [base, tab = "", key = "", rev = "", size = ""] = route.split(":");
+  const [base, rawTab = "", key = "", rev = "", size = ""] = route.split(":");
+  const tab = rawTab === "topics" ? "channels" : rawTab;
   const panel = panels.find((x) => x === tab) ?? (base === "team" ? "team" : undefined);
   return { panel, key: decode(key), rev, expanded: size === "wide" };
 }
@@ -1088,7 +1089,7 @@ export function SwarmRunView(props: Props) {
   const tabs = [
     "team",
     "files",
-    "topics",
+    "channels",
     ...(instance && (onUpdateInstance || onSaveAsTemplate) ? ["settings"] : []),
     ...(task ? ["task"] : []),
   ];
@@ -1173,7 +1174,7 @@ export function SwarmRunView(props: Props) {
           <button
             key={e.kind + (e.kind === "file" ? e.f.path : e.name)}
             className="block w-full border-b border-border/50 py-3 text-left text-xs text-muted-foreground"
-            onClick={() => (e.kind === "file" ? go("files", e.f.path) : go("topics", e.name))}
+            onClick={() => (e.kind === "file" ? go("files", e.f.path) : go("channels", e.name))}
           >
             {clock(e.time)} ·{" "}
             {e.kind === "file" ? (
@@ -1460,13 +1461,13 @@ export function SwarmRunView(props: Props) {
           onSaveAsTemplate={onSaveAsTemplate}
         />
       )}
-      {tab === "topics" &&
+      {tab === "channels" &&
         (!topics.size ? (
-          <p className={label}>No topics yet</p>
+          <p className={label}>No channels yet</p>
         ) : (
           Array.from(topics, ([name, items]) => (
             <section key={name} className="border-b border-border py-2">
-              <button className="text-sm font-medium" onClick={() => go("topics", key === name ? "" : name)}>
+              <button className="text-sm font-medium" onClick={() => go("channels", key === name ? "" : name)}>
                 #{name} · {items.length}
               </button>
               {key === name &&
