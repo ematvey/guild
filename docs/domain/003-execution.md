@@ -165,9 +165,10 @@ leaves any linked Task unchanged.
 
 Each instance snapshots its roster, instructions, and machine pool. Each
 participant receives a separate internal Thread and an instance-local handle
-starting at `<profile-slug>-1`. Both direct and Task-assigned runs support
-whole-swarm pause/resume, per-peer pause/resume, and live participant addition
-without changing the underlying Swarm template. Messages arriving while a peer is
+derived from its role slug (stripping any shared swarm prefix, starting at
+`<role>-1`). Both direct and Task-assigned runs support whole-swarm
+pause/resume, per-peer pause/resume, and live participant addition without
+changing the underlying Swarm template. Messages arriving while a peer is
 working deliver at the next durable steering boundary or remain pending until the
 peer settles.
 
@@ -228,14 +229,17 @@ over the member socket. Reading a file revision requires access to the assigned
 Task or membership in the direct instance Team. Both task-assigned and direct
 swarm participants report their live status, profile label, Thread ID, turn
 count, active turn start time, last activity time, halt reason when paused,
-stopped or failed, and active focus when present. The run workspace surfaces this
-live posture above the stream alongside each peer’s latest shared update and
-published file. Activity combines shared exchanges, file updates, topics and Task
-events. Directed exchanges fold together. Large messages fold by omitting the
-middle while keeping the opening context and closing outcome visible. Unread
-mentions and unanswered human-addressed replies appear separately. Chat retains
-individual posts. The inspector reads revisions from the instance repository.
-Citations include the file path and revision.
+stopped or failed, and active focus when present. The run workspace displays
+this live team posture in the right-side inspector alongside files, topics, and
+any linked Task so the conversation stream retains full vertical space. On a
+Task card or drawer, an assigned Swarm appears as one opaque actor with
+aggregate status and an action to open the Swarm workspace rather than exposing
+internal participants inline. Activity combines shared exchanges, file updates,
+topics and Task events. Directed exchanges fold together. Large messages fold by
+omitting the middle while keeping the opening context and closing outcome
+visible. Unread mentions and unanswered human-addressed replies appear
+separately. Chat retains individual posts. The inspector reads revisions from
+the instance repository. Citations include the file path and revision.
 
 Each publication commits to the shared Git branch. Participants share a path and
 commit ID in conversation. Reads can select that exact revision. To update a

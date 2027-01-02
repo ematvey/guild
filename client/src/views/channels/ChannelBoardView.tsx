@@ -851,6 +851,7 @@ export function ChannelBoardView({
   };
 
   const renderSwarmStatus = (task: ChannelTask) => {
+    const isSwarm = task.assignee_type === "swarm";
     const total = task.swarm_total ?? 0;
     const working = task.swarm_working ?? 0;
     const paused = task.swarm_paused ?? 0;
@@ -860,28 +861,31 @@ export function ChannelBoardView({
     if (total === 0 && !chatWorking && !hasAssignedOrChat) return null;
 
     let dotClass = "bg-muted-foreground/45";
-    let label = total > 1 ? `${total} idle` : "Idle";
+    let label = "Idle";
     let textClass = "text-muted-foreground/75";
     if (working > 0 || chatWorking) {
       dotClass = "animate-pulse bg-blue-500";
-      label = working > 1 ? `${working} working` : "Working";
+      label = "Working";
       textClass = "text-blue-600 dark:text-blue-400";
     } else if (failed > 0) {
       dotClass = "bg-destructive";
-      label = failed > 1 ? `${failed} failed` : "Failed";
+      label = "Failed";
       textClass = "text-destructive";
-    } else if (paused > 0) {
+    } else if (paused > 0 || task.swarm_paused) {
       dotClass = "bg-amber-500";
-      label = paused > 1 ? `${paused} paused` : "Paused";
+      label = "Paused";
       textClass = "text-amber-600 dark:text-amber-400";
     }
 
+    const actorKind = isSwarm ? "Swarm" : "Agent";
     const tooltip =
-      total > 0
-        ? `Swarm: ${total} member${total === 1 ? "" : "s"} (${working} working, ${paused} paused, ${failed} failed)`
-        : chatWorking
-          ? "Agent is working"
-          : "Agent is idle";
+      working > 0 || chatWorking
+        ? `${actorKind} is working`
+        : failed > 0
+          ? `${actorKind} failed`
+          : paused > 0 || task.swarm_paused
+            ? `${actorKind} is paused`
+            : `${actorKind} is idle`;
 
     return (
       <span title={tooltip} className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium ${textClass}`}>
@@ -910,25 +914,13 @@ export function ChannelBoardView({
 
     const inlineStatusIndicator = inlineStatus ? (
       isWorking ? (
-        <span
-          title={working > 1 ? `${working} working` : "Working"}
-          className="inline-flex shrink-0 items-center gap-1"
-        >
+        <span title="Working" className="inline-flex shrink-0 items-center gap-1">
           <Spinner className="size-3 shrink-0 text-blue-500" />
-          {working > 1 && (
-            <span className="tabular-nums text-xs font-medium text-blue-600 dark:text-blue-400">{working}</span>
-          )}
         </span>
       ) : failed > 0 ? (
-        <span
-          title={failed > 1 ? `${failed} failed` : "Failed"}
-          className="size-1.5 shrink-0 rounded-full bg-destructive"
-        />
-      ) : paused > 0 ? (
-        <span
-          title={paused > 1 ? `${paused} paused` : "Paused"}
-          className="size-1.5 shrink-0 rounded-full bg-amber-500"
-        />
+        <span title="Failed" className="size-1.5 shrink-0 rounded-full bg-destructive" />
+      ) : paused > 0 || task.swarm_paused ? (
+        <span title="Paused" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
       ) : null
     ) : null;
 

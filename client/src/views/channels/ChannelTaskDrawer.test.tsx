@@ -221,7 +221,7 @@ describe("ChannelTaskDrawer", () => {
     expect(getByText("Pushed directly over WebSocket")).toBeTruthy();
   });
 
-  it("keeps swarm conversation posts out of card activity on initial load and live delivery", async () => {
+  it("treats an assigned swarm as one opaque actor without exposing internal peers on the card", async () => {
     const task = makeTask({ assignee_type: "swarm", assignee_id: "template", swarm_instance_slug: "review-1" });
     const swarm: SwarmInstance = {
       ...SWARM_STATE,
@@ -240,13 +240,16 @@ describe("ChannelTaskDrawer", () => {
     const view = render(<ChannelTaskDrawer taskId={task.id} tasks={[task]} loaded onClose={() => {}} />);
     await waitFor(() => expect(mockListTaskComments).toHaveBeenCalledWith(task.id));
     expect(view.queryByText("Peer finding")).toBeNull();
-    expect(view.getByText(/Open swarm conversation/)).toBeTruthy();
+    expect(view.queryByText("@worker-1")).toBeNull();
+    expect(view.queryByText("Add participant")).toBeNull();
+    expect(view.getAllByRole("button", { name: /Open swarm/i }).length).toBeGreaterThan(0);
     act(() => applyWorkspaceSync("task_detail", task.id, { task_id: task.id, comments: [], swarm }));
     expect(view.queryByText("Peer finding")).toBeNull();
+    expect(view.queryByText("@worker-1")).toBeNull();
   });
 
-  it("omits privileged callout and resolves participant comment thread via swarm.peers", async () => {
-    const task = makeTask();
+  it("attributes swarm-assigned task comments to the opaque swarm actor and deduplicates thread links", async () => {
+    const task = makeTask({ assignee_type: "swarm", assignee_id: "template", swarm_instance_slug: "review-1" });
     const onOpenChat = vi.fn();
     mockGetTaskSwarm.mockResolvedValue(SWARM_STATE);
     const workerComment: TaskComment = {
@@ -268,12 +271,9 @@ describe("ChannelTaskDrawer", () => {
 
     await waitFor(() => {
       expect(queryByRole("button", { name: /open lead thread/i })).toBeNull();
-      expect(getAllByRole("button", { name: /^open thread$/i }).length).toBeGreaterThan(0);
+      expect(queryByRole("button", { name: /^open thread$/i })).toBeNull();
+      expect(getAllByRole("button", { name: /^open swarm$/i }).length).toBeGreaterThan(0);
     });
-
-    const openThreadButtons = getAllByRole("button", { name: /^open thread$/i });
-    fireEvent.click(openThreadButtons[0]!);
-    expect(onOpenChat).toHaveBeenCalledWith("chat-worker-1", null);
   });
 
   it("matches #event-<id> deep links, renders event permalink on audit rows, and exposes resizable properties rail", async () => {

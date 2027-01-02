@@ -72,6 +72,7 @@ type Props = {
   instance?: SwarmInstance | null;
   paused?: boolean;
   onToggleSwarmPause?: () => void;
+  onOpenParticipants?: () => void;
   onChat?: (id: string) => void;
   onTogglePeerPause?: (peerId: string, nextPaused: boolean) => void;
   composerHeight: number;
@@ -243,6 +244,7 @@ export function SwarmRunView(props: Props) {
     instance,
     paused: pausedProp,
     onToggleSwarmPause,
+    onOpenParticipants,
     onChat,
     onTogglePeerPause,
     composerHeight,
@@ -257,7 +259,7 @@ export function SwarmRunView(props: Props) {
     cite,
   } = props;
   const { panel, key, rev, expanded } = panelRoute(route);
-  const tab = panel ?? "files";
+  const tab = panel ?? "team";
   const isPaused = Boolean(pausedProp ?? instance?.paused);
   const resize = useResizableWidth({
     storageKey: "guild.swarm.inspector",
@@ -269,7 +271,6 @@ export function SwarmRunView(props: Props) {
   function go(next: string, item = "", revision = "", wide = false, main = view) {
     change([main, next, encode(item), revision, wide ? "wide" : ""].join(":").replace(/:+$/, ""));
   }
-  const [nowCompact, setNowCompact] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const effectiveStatus = (p: Peer): SwarmStatus => {
     const base = p.status ?? (p.working ? "working" : "idle");
@@ -532,7 +533,7 @@ export function SwarmRunView(props: Props) {
   const working = peers.filter((p) => p.working || p.status === "working").length;
   const effectiveTotal = totalPeers ?? peers.length;
   const inspectorOpen = !!panel && panel !== "closed";
-  const tabs = ["files", "team", "topics", ...(task ? ["task"] : [])];
+  const tabs = ["team", "files", "topics", ...(task ? ["task"] : [])];
   const button = (v: string, active: boolean, click: () => void) => (
     <button
       key={v}
@@ -693,10 +694,42 @@ export function SwarmRunView(props: Props) {
             {(byAuthor.get(key) ?? []).slice().reverse().map(update)}
           </>
         ) : (
-          <>
+          <div className="space-y-1">
+            {orderedPeers.length > 0 && (
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {summaryItems.map((item) => (
+                    <span key={item.key} className={`inline-flex items-center gap-1.5 tabular-nums ${item.cls}`}>
+                      <span className={`size-1.5 shrink-0 rounded-full ${item.dot}`} />
+                      {item.text}
+                    </span>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2.5">
+                  {onToggleSwarmPause && (
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={onToggleSwarmPause}
+                    >
+                      {isPaused ? "Resume" : "Pause"}
+                    </button>
+                  )}
+                  {onOpenParticipants && (
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={onOpenParticipants}
+                    >
+                      + Add
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             {orderedPeers.map((p) => lane(p, false, true))}
             {dormantControl && <div className="pt-2">{dormantControl}</div>}
-          </>
+          </div>
         ))}
       {tab === "topics" &&
         (!topics.size ? (
@@ -744,48 +777,6 @@ export function SwarmRunView(props: Props) {
   return (
     <div className="@container flex min-h-0 min-w-0 flex-1 flex-col text-sm">
       <div ref={root} className="flex min-h-0 flex-1 flex-col [--single:1] @3xl:[--single:0]">
-        {orderedPeers.length > 0 && (
-          <section aria-label="Current swarm state" className="hidden shrink-0 border-b border-border/60 @3xl:block">
-            <div className="flex items-center justify-between gap-3 px-5 py-2 text-xs">
-              <div className="flex flex-wrap items-center gap-3">
-                {summaryItems.map((item) => (
-                  <span key={item.key} className={`inline-flex items-center gap-1.5 tabular-nums ${item.cls}`}>
-                    <span className={`size-1.5 shrink-0 rounded-full ${item.dot}`} />
-                    {item.text}
-                  </span>
-                ))}
-                {dormantControl}
-              </div>
-              <div className="flex items-center gap-3">
-                {onToggleSwarmPause && (
-                  <button
-                    type="button"
-                    className="text-muted-foreground hover:text-foreground"
-                    onClick={onToggleSwarmPause}
-                  >
-                    {isPaused ? "Resume swarm" : "Pause swarm"}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="text-muted-foreground hover:text-foreground"
-                  onClick={() => setNowCompact((prev) => !prev)}
-                >
-                  {nowCompact ? "Show state" : "Compact"}
-                </button>
-              </div>
-            </div>
-            {nowCompact ? (
-              <div data-scrollable className="flex gap-4 overflow-x-auto border-t border-border/45 px-5 py-1.5">
-                {orderedPeers.map((p) => lane(p, true))}
-              </div>
-            ) : (
-              <div data-scrollable className="max-h-52 overflow-y-auto border-t border-border/45">
-                {orderedPeers.map((p) => lane(p))}
-              </div>
-            )}
-          </section>
-        )}
         <div
           data-scrollable
           className="flex shrink-0 items-center gap-3 overflow-x-auto px-4 pt-1.5 text-xs @3xl:hidden"
@@ -807,11 +798,25 @@ export function SwarmRunView(props: Props) {
               {(["activity", "chat"] as const).map((v) =>
                 button(v, v === view, () => go(panel ?? "", key, rev, expanded, v)),
               )}
+              {summaryItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => go("team")}
+                  className="ml-auto flex items-center gap-2.5 text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {summaryItems.map((item) => (
+                    <span key={item.key} className={`inline-flex items-center gap-1.5 tabular-nums ${item.cls}`}>
+                      <span className={`size-1.5 shrink-0 rounded-full ${item.dot}`} />
+                      {item.text}
+                    </span>
+                  ))}
+                </button>
+              )}
               <button
-                className="ml-auto text-muted-foreground"
-                onClick={() => go(tab === "closed" ? "files" : "closed")}
+                className={`${summaryItems.length > 0 ? "" : "ml-auto "}text-muted-foreground hover:text-foreground`}
+                onClick={() => go(tab === "closed" ? "team" : "closed")}
               >
-                {tab === "closed" ? "Show inspector" : "Hide inspector"}
+                {tab === "closed" ? "Show panel" : "Hide panel"}
               </button>
             </nav>
             {view === "chat" ? chat : stream}

@@ -968,12 +968,14 @@ export function SwarmEditorPanel({
                             id={agent.id}
                             templateId={swarm?.id}
                             existing={Boolean(swarm?.participant_profile_ids.includes(agent.id))}
+                            initial={swarm?.participants?.find((p) => p.id === agent.id)}
                             value={draft.edits[agent.id]}
                             onChange={(input) =>
                               setDraft((prev) => ({ ...prev, edits: { ...prev.edits, [agent.id]: input } }))
                             }
                             modelChoices={modelChoices}
                             integrations={integrations}
+                            executors={executors}
                           />
                         )}
                       </div>
