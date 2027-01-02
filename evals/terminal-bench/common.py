@@ -82,16 +82,39 @@ def submission_marker(container_id: str) -> str:
 
 def accepted_submission(task_id: str, container_id: str, swarm: dict, comments: list) -> dict | None:
     """Accept only a roster member's explicit handoff for this trial after the swarm drains."""
-    members = swarm.get("members") or []
-    if swarm.get("task_id") != task_id or not members or any(
-        m.get("status") not in {"idle", "done", "paused", "failed"} or m.get("pending_wakeup")
-        for m in members
+    peers = swarm.get("peers") or swarm.get("members") or []
+    if swarm.get("task_id") != task_id or not peers or any(
+        p.get("working")
+        or p.get("status") not in {"idle", "done", "paused", "failed"}
+        or p.get("pending_wakeup")
+        for p in peers
     ):
         return None
-    roster = {m["id"] for m in members if m.get("id")}
-    return next((c for c in comments if c.get("task_id") == task_id
-                 and c.get("sender_member_id") in roster
-                 and (c.get("body") or "").strip() == submission_marker(container_id)), None)
+    peer_ids = {p["id"] for p in peers if p.get("id")}
+    peer_profiles = {p["profile_id"] for p in peers if p.get("profile_id")}
+    peer_chats = {p["chat_id"] for p in peers if p.get("chat_id")}
+
+    def _from_roster(c: dict) -> bool:
+        if c.get("sender_member_id") and c.get("sender_member_id") in peer_ids:
+            return True
+        if c.get("author_profile_id") and c.get("author_profile_id") in peer_profiles:
+            return True
+        meta = c.get("metadata") or {}
+        if isinstance(meta, dict) and meta.get("origin_chat_id") in peer_chats:
+            return True
+        return False
+
+    marker = submission_marker(container_id)
+    return next(
+        (
+            c
+            for c in comments
+            if c.get("task_id") == task_id
+            and _from_roster(c)
+            and (c.get("body") or "").strip() == marker
+        ),
+        None,
+    )
 
 
 def build_container_prompt(

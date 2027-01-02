@@ -59,9 +59,14 @@ def main() -> int:
             except Exception:
                 pass
 
-    # 4. Delete eval-* swarms
+    # 4. End active direct eval-* swarm instances, then delete eval-* swarms
     for s in client.list_swarms():
         if (s.get("slug") or "").lower().startswith("eval"):
+            for inst in s.get("instances") or []:
+                try:
+                    client.request("POST", f"/api/v1/swarm-instances/{inst['id']}/end")
+                except Exception:
+                    pass
             try:
                 client.request("DELETE", f"/api/v1/swarms/{s['id']}")
                 print(f"Wiped swarm {s.get('slug')}")
