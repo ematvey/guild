@@ -7,6 +7,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -62,6 +63,18 @@ func TestIdleControllerHandoff(t *testing.T) {
 	x, y := claim(a), claim(b)
 	finish(a, x)
 	sweep(0)
+	for _, post := range []channels.PostSwarmMessageInput{
+		{Body: "shared result", Broadcast: true},
+		{Body: "peer-only result", Targets: map[string]string{b: "peer"}},
+		{Body: "private result", RecipientMemberID: b, RecipientHandle: "peer"},
+	} {
+		post.ProfileID = sw.ParticipantProfileIDs[0]
+		post.SenderMemberID = a
+		post.SenderHandle = "author"
+		if _, err := store.PostSwarmMessage(ctx, org, task.ID, post); err != nil {
+			t.Fatal(err)
+		}
+	}
 	finish(b, y)
 	exec("UPDATE task_swarm_members SET pending_wakeup=true WHERE id=$1", b)
 	sweep(0)
@@ -71,6 +84,9 @@ func TestIdleControllerHandoff(t *testing.T) {
 	exec("UPDATE channel_tasks SET swarm_paused=false WHERE id=$1", task.ID)
 	sweep(1)
 	first := runner.snapshot()[0]
+	if !strings.Contains(first.Prompt, "shared result") || strings.Contains(first.Prompt, "private result") || strings.Contains(first.Prompt, "peer-only result") {
+		t.Fatal("incorrect controller audience", first.Prompt)
+	}
 	if first.ProfileSlug != "code-reviewer" || first.Metadata["swarm_event"] != "swarm.idle" || first.Metadata["task_id"] != task.ID || first.Metadata["swarm_event_id"] == "" {
 		t.Fatal(first)
 	}

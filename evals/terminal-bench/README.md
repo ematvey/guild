@@ -19,7 +19,7 @@ Every swarm trial gets a disposable verification container from the immutable tr
 
 - `common.py` — Local DeepSeek enforcement (`deepseek-v4.1-flash`), live Harbor Docker container ID resolution, shared container prompt builder, and Guild HTTP client (with Cloudflare WAF headers `User-Agent: guild-cli/1.0` and `Origin`).
 - `guild_single_agent.py` — Harbor `BaseAgent` running a single headless `pi` agent (`--provider llm.gateway --model deepseek-v4.1-flash`) against the live Harbor Docker container via `docker exec`.
-- `guild_swarm_agent.py` — Harbor `BaseAgent` creating a task on the Guild `EVAL` board assigned to `Eval Swarm` (`eval-lead` + `eval-operator` + `eval-verifier`, all `deepseek-v4.1-flash`), waiting for a roster member to post `SUBMIT <container_id>` on the card and all pending and running turns to drain, and letting Harbor run the official Terminal-Bench verifier.
+- `guild_swarm_agent.py` — Harbor `BaseAgent` creating a task on the Guild `EVAL` board assigned to `Eval Swarm` (`eval-lead` + `eval-operator` + `eval-verifier`, all `deepseek-v4.1-flash`), waiting for the coordinator to request review on the current idle event, and letting Harbor run the official Terminal-Bench verifier.
 - `setup_eval_swarm.py` — Idempotently provisions the `eval-lead`, `eval-operator`, `eval-verifier` profiles, `Eval Swarm`, and `EVAL` board on a Guild dev instance.
 - `run_compare.py` — Orchestrates identical Terminal-Bench task slices across `single` and `swarm` modes and prints a side-by-side Markdown comparison report.
 
