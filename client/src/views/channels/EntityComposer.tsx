@@ -73,7 +73,7 @@ export interface EntityComposerProps {
   /** Max auto-grow height of the `<textarea>` in pixels. */
   maxHeight?: number;
   /** Optional header slot rendered directly above the composer box (e.g. reply banner). */
-  headerSlot?: ReactNode;
+  headerSlot?: ReactNode | ((draft: string, replace: (next: string) => void) => ReactNode);
   /** Async send handler. Reject/throw on failure to restore `rawBody` & attachments on the same scope. */
   onSend: (payload: EntityComposerSendPayload) => Promise<void>;
   /** Invoked on send failure ONLY when the composer is still on the same `scopeKey`. */
@@ -395,7 +395,16 @@ export function EntityComposer({
 
   const innerContent = (
     <div className="pointer-events-auto relative w-full">
-      {headerSlot}
+      {typeof headerSlot === "function"
+        ? headerSlot(draft, (next) => {
+            setDraft(next);
+            setCursorPos(next.length);
+            requestAnimationFrame(() => {
+              textareaRef.current?.focus();
+              textareaRef.current?.setSelectionRange(next.length, next.length);
+            });
+          })
+        : headerSlot}
       <ChannelMentionPopover
         open={isMentionOpen}
         options={mergedOptions}

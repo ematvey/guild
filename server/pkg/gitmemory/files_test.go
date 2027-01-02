@@ -28,8 +28,8 @@ func TestVersionedFiles(t *testing.T) {
 		t.Fatal("accepted stale edit")
 	}
 	for rev, want := range map[string]string{first.Revision: "contents", "": "updated"} {
-		got, _, err := Apply(data, third.Revision, "", Request{Action: "read", Revision: rev, Path: write.Path})
-		if err != nil || got.Content == nil || *got.Content != want {
+		got, _, err := Apply(data, third.Revision, "", Request{Action: "read", Revision: rev, Path: write.Path, IncludeHistory: true})
+		if err != nil || len(got.History) != 2 || got.History[0].Revision != third.Revision || got.History[1].Revision != first.Revision || got.Content == nil || *got.Content != want {
 			t.Fatalf("read %s: %+v %v", rev, got, err)
 		}
 	}

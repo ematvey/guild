@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { exchanges, excerpt, resolveView, SwarmRunView } from "./SwarmRunView";
+import { exchanges, excerpt, resolveView, panelRoute, SwarmRunView } from "./SwarmRunView";
 it("keeps human requests and broadcasts visible between directed exchanges", () => {
   const peer = {
     id: "1",
@@ -16,16 +16,17 @@ it("keeps human requests and broadcasts visible between directed exchanges", () 
   expect(exchanges(rows).map((group) => group.length)).toEqual([2, 1, 1, 1, 2]);
   expect(exchanges(rows).flat()).toEqual(rows);
 });
-it("uses the brief on entry and folds code in previews", () => {
-  expect(resolveView("unknown")).toBe("brief");
-  expect(resolveView("timeline")).toBe("timeline");
+it("opens activity on entry and folds code in previews", () => {
+  expect(resolveView("unknown")).toBe("activity");
+  expect(resolveView("timeline")).toBe("activity");
   expect(excerpt("Test\n```json\n{}\n``` done")).toBe("Test [code] done");
 });
 
 it.each(["brief", "team", "timeline"] as const)("allows mobile swipes in %s", (view) => {
   const html = renderToStaticMarkup(
     <SwarmRunView
-      view={view}
+      view={resolveView(view)}
+      route={view}
       peers={[]}
       posts={[]}
       display={(h) => h}
@@ -36,5 +37,14 @@ it.each(["brief", "team", "timeline"] as const)("allows mobile swipes in %s", (v
       onTask={() => {}}
     />,
   );
-  expect(html).toMatch(/^<div [^>]*data-scrollable/);
+  expect(html).toMatch(/<div data-scrollable="true" class="[^"]*overflow-y-auto/);
+});
+
+it("restores an expanded file revision alongside chat", () => {
+  expect(panelRoute("chat:files:dir%2Fa%3Ab%7E.md:abc:wide")).toEqual({
+    panel: "files",
+    key: "dir/a:b~.md",
+    rev: "abc",
+    expanded: true,
+  });
 });

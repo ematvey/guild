@@ -3,7 +3,7 @@ import { ChatTranscript } from "../thread/ChatTranscript";
 import { CHAT_COLUMN_CLASS } from "../thread/blocks";
 import { Avatar } from "@guild/ui/components/avatar";
 import { withAttachmentLinks } from "../channels/ChannelAttachments";
-import { templateMembers, swarmDisplayHandle } from "./active-swarms";
+import { swarmDraftRecipients, templateMembers, swarmDisplayHandle } from "./active-swarms";
 import { useEffect, useLayoutEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -39,7 +39,7 @@ import { useSyncedTaskDetail, useTaskDetailReconnectEpoch } from "../../lib/work
 import { TaskSwarmRoster } from "../channels/TaskSwarmPanel";
 import { request } from "../../lib/api/request";
 
-import { SwarmRunView, RunSwitcher, resolveView } from "./SwarmRunView";
+import { SwarmRunView, resolveView } from "./SwarmRunView";
 
 type Navigation = {
   runView?: string;
@@ -88,6 +88,7 @@ export function TaskConversation({
       task={task}
       roster={detail}
       comments={detail.messages}
+      activity={snapshot?.comments}
       onChat={onChat}
     />
   );
@@ -100,6 +101,7 @@ export function SwarmConversation({
   task,
   roster,
   comments,
+  activity,
   onChat,
   onEdit,
   instance,
@@ -111,6 +113,7 @@ export function SwarmConversation({
   task?: ChannelTask;
   roster?: TaskSwarmState | null;
   comments?: TaskComment[];
+  activity?: TaskComment[];
   onChat?: (id: string) => void;
   instance?: SwarmInstance;
   onStarted?: (id: string) => void;
@@ -212,6 +215,178 @@ export function SwarmConversation({
   }
   const title = task?.swarm_instance_slug ?? instance?.slug ?? swarm?.label;
   const active = Boolean(task || instance);
+  const chatPane = (
+    <ChatTranscript
+      viewChatId={conversationId}
+      inlineHeader
+      turnItems={turnItems}
+      scroll={{ ...scroll, pane: transcript, atBottom }}
+    >
+      {!active && (
+        <div className="space-y-2">
+          <h2 className="text-base font-semibold">Start swarm</h2>
+          <p className="text-sm text-muted-foreground">{swarm?.participants.map((p) => p.label).join(" · ")}</p>
+        </div>
+      )}
+      {posts.map((p) => (
+        <article
+          key={p.id}
+          data-user-turn={p.id}
+          id={`comment-${p.id}`}
+          className="min-w-0 border-l-[3px] border-transparent pl-2.5"
+          style={
+            p.sender_handle
+              ? ({
+                  "--speaker": speakers.get(p.sender_handle),
+                  borderColor: "color-mix(in srgb, var(--speaker) 72%, transparent)",
+                } as CSSProperties)
+              : undefined
+          }
+        >
+          <div className="flex items-start gap-2 pb-1">
+            <Avatar
+              name={p.sender_handle?.split("-").slice(-2).join(" ") ?? p.author_label}
+              src={p.author_avatar_url}
+              className={
+                p.sender_handle
+                  ? "size-8 rounded-lg border-transparent bg-[color-mix(in_srgb,var(--speaker)_14%,transparent)] text-xs !text-[color:var(--speaker)]"
+                  : "size-8 rounded-lg text-xs"
+              }
+            />
+            <div className="min-w-0">
+              <ChannelMessageHeader
+                message={p}
+                participantHandle={p.sender_handle}
+                participantLabel={p.sender_handle ? displayHandle(p.sender_handle) : undefined}
+                plainAuthor={!!instance && !p.sender_handle}
+                members={members}
+                onMention={mention}
+              />
+              <div className="text-xs leading-5">
+                {"human_reply" in p && p.human_reply ? (
+                  <span className="text-muted-foreground">Reply to user</span>
+                ) : p.addressed_handles?.length ? (
+                  <span className="font-medium text-foreground [overflow-wrap:anywhere]">
+                    To{" "}
+                    {p.addressed_handles.map((handle, i) => (
+                      <span key={handle}>
+                        {i > 0 ? ", " : ""}
+                        <button
+                          type="button"
+                          className="hover:underline"
+                          title={`@${handle}`}
+                          aria-label={`Mention @${handle}`}
+                          onClick={() => mention(handle)}
+                        >
+                          @{displayHandle(handle)}
+                        </button>
+                      </span>
+                    ))}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-muted-foreground">
+                    <Icon icon={UserGroupIcon} className="size-3.5" aria-hidden="true" />
+                    Everyone
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          <SwarmMessagePreview onToggle={scroll.onFrameToggle}>
+            <ChannelMessageBody
+              body={p.body}
+              members={members}
+              className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
+              onMention={mention}
+              onOpenTask={onTask}
+            />
+          </SwarmMessagePreview>
+        </article>
+      ))}
+    </ChatTranscript>
+  );
+  const composerPane = (
+    <div className={`absolute inset-x-0 bottom-0 ${CHAT_COLUMN_CLASS}`}>
+      <EntityComposer
+        composerRef={composer}
+        scopeKey={"swarm:" + (task?.id ?? instance?.id ?? swarm?.id)}
+        channelId={linked?.channel_id ?? null}
+        enableAttachments
+        floatingRef={scroll.setComposerEl}
+        addMenuItems={
+          active ? (
+            <DropdownMenuItem onSelect={() => setOpen(true)}>
+              <Icon icon={UserGroupIcon} aria-hidden="true" />
+              Participants
+            </DropdownMenuItem>
+          ) : undefined
+        }
+        variant="floating"
+        placeholder={active ? "Message swarm…" : "What should the team work on?"}
+        ariaLabel="Message swarm"
+        sendAriaLabel={active ? "Send" : "Start swarm"}
+        extraMentionCandidates={peers.map((p) => ({
+          id: p.handle,
+          handle: p.handle,
+          secondary: p.working ? "Working" : "Idle",
+        }))}
+        onMembersChange={setMembers}
+        onSend={send}
+        onSendError={failed}
+        headerSlot={
+          !task && (!instance || linking) ? (
+            <select
+              aria-label="Link task"
+              className="mb-1 max-w-full bg-background py-1 text-xs text-muted-foreground"
+              value={taskId}
+              onChange={(e) => setTaskId(e.target.value)}
+            >
+              <option value="">Link task (optional)</option>
+              {tasks.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.task_key} {t.title}
+                </option>
+              ))}
+            </select>
+          ) : active ? (
+            (draft, replace) => {
+              const { handles } = swarmDraftRecipients(draft);
+              const addressed = peers.filter((p) => handles.has(p.handle.toLowerCase()));
+              const without = (remove: string[]) => swarmDraftRecipients(draft, remove).text;
+              return (
+                <div
+                  data-scrollable
+                  className="mb-1 flex items-center gap-3 overflow-x-auto whitespace-nowrap text-xs text-muted-foreground"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={!addressed.length}
+                    className="py-1 aria-pressed:text-foreground aria-pressed:underline underline-offset-4"
+                    onClick={() => replace(without(addressed.map((p) => p.handle.toLowerCase())))}
+                  >
+                    Everyone
+                  </button>
+                  {peers.map((p) => (
+                    <button
+                      key={p.handle}
+                      type="button"
+                      aria-pressed={addressed.includes(p)}
+                      className="py-1 aria-pressed:text-blue-500 aria-pressed:underline underline-offset-4"
+                      onClick={() =>
+                        replace(addressed.includes(p) ? without([p.handle.toLowerCase()]) : `@${p.handle} ${draft}`)
+                      }
+                    >
+                      @{displayHandle(p.handle)}
+                    </button>
+                  ))}
+                </div>
+              );
+            }
+          ) : undefined
+        }
+      />
+    </div>
+  );
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <header
@@ -375,11 +550,10 @@ export function SwarmConversation({
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
-      {active && changeView && <RunSwitcher view={view} change={changeView} />}
-      {active && changeView && view !== "chat" ? (
+      {active && changeView ? (
         <SwarmRunView
-          key={view}
           view={view}
+          route={runView}
           change={changeView}
           peers={peers}
           posts={posts}
@@ -392,143 +566,17 @@ export function SwarmConversation({
           members={members}
           mention={mention}
           onTask={onTask}
+          activity={activity}
+          cite={(text) => composer.current?.prependToken(text)}
+          chat={chatPane}
+          composer={composerPane}
         />
       ) : (
-        <ChatTranscript
-          viewChatId={conversationId}
-          inlineHeader
-          turnItems={turnItems}
-          scroll={{ ...scroll, pane: transcript, atBottom }}
-        >
-          {!active && (
-            <div className="space-y-2">
-              <h2 className="text-base font-semibold">Start swarm</h2>
-              <p className="text-sm text-muted-foreground">{swarm?.participants.map((p) => p.label).join(" · ")}</p>
-            </div>
-          )}
-          {posts.map((p) => (
-            <article
-              key={p.id}
-              data-user-turn={p.id}
-              id={`comment-${p.id}`}
-              className="min-w-0 border-l-[3px] border-transparent pl-2.5"
-              style={
-                p.sender_handle
-                  ? ({
-                      "--speaker": speakers.get(p.sender_handle),
-                      borderColor: "color-mix(in srgb, var(--speaker) 72%, transparent)",
-                    } as CSSProperties)
-                  : undefined
-              }
-            >
-              <div className="flex items-start gap-2 pb-1">
-                <Avatar
-                  name={p.sender_handle?.split("-").slice(-2).join(" ") ?? p.author_label}
-                  src={p.author_avatar_url}
-                  className={
-                    p.sender_handle
-                      ? "size-8 rounded-lg border-transparent bg-[color-mix(in_srgb,var(--speaker)_14%,transparent)] text-xs !text-[color:var(--speaker)]"
-                      : "size-8 rounded-lg text-xs"
-                  }
-                />
-                <div className="min-w-0">
-                  <ChannelMessageHeader
-                    message={p}
-                    participantHandle={p.sender_handle}
-                    participantLabel={p.sender_handle ? displayHandle(p.sender_handle) : undefined}
-                    plainAuthor={!!instance && !p.sender_handle}
-                    members={members}
-                    onMention={mention}
-                  />
-                  <div className="text-xs leading-5">
-                    {"human_reply" in p && p.human_reply ? (
-                      <span className="text-muted-foreground">Reply to user</span>
-                    ) : p.addressed_handles?.length ? (
-                      <span className="font-medium text-foreground [overflow-wrap:anywhere]">
-                        To{" "}
-                        {p.addressed_handles.map((handle, i) => (
-                          <span key={handle}>
-                            {i > 0 ? ", " : ""}
-                            <button
-                              type="button"
-                              className="hover:underline"
-                              title={`@${handle}`}
-                              aria-label={`Mention @${handle}`}
-                              onClick={() => mention(handle)}
-                            >
-                              @{displayHandle(handle)}
-                            </button>
-                          </span>
-                        ))}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-muted-foreground">
-                        <Icon icon={UserGroupIcon} className="size-3.5" aria-hidden="true" />
-                        Everyone
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <SwarmMessagePreview onToggle={scroll.onFrameToggle}>
-                <ChannelMessageBody
-                  body={p.body}
-                  members={members}
-                  className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
-                  onMention={mention}
-                  onOpenTask={onTask}
-                />
-              </SwarmMessagePreview>
-            </article>
-          ))}
-        </ChatTranscript>
+        <>
+          {chatPane}
+          {composerPane}
+        </>
       )}
-      <div className={`absolute inset-x-0 bottom-0 ${CHAT_COLUMN_CLASS}`}>
-        <EntityComposer
-          composerRef={composer}
-          scopeKey={"swarm:" + (task?.id ?? instance?.id ?? swarm?.id)}
-          channelId={linked?.channel_id ?? null}
-          enableAttachments
-          floatingRef={scroll.setComposerEl}
-          addMenuItems={
-            active ? (
-              <DropdownMenuItem onSelect={() => setOpen(true)}>
-                <Icon icon={UserGroupIcon} aria-hidden="true" />
-                Participants
-              </DropdownMenuItem>
-            ) : undefined
-          }
-          variant="floating"
-          placeholder={active ? "Message swarm…" : "What should the team work on?"}
-          ariaLabel="Message swarm"
-          sendAriaLabel={active ? "Send" : "Start swarm"}
-          extraMentionCandidates={peers.map((p) => ({
-            id: p.handle,
-            handle: p.handle,
-            secondary: p.working ? "Working" : "Idle",
-          }))}
-          onMembersChange={setMembers}
-          onSend={send}
-          onSendError={failed}
-          headerSlot={
-            !task && (!instance || linking) ? (
-              <select
-                aria-label="Link task"
-                className="mb-1 max-w-full bg-background py-1 text-xs text-muted-foreground"
-                value={taskId}
-                onChange={(e) => setTaskId(e.target.value)}
-              >
-                <option value="">Link task (optional)</option>
-                {tasks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.task_key} {t.title}
-                  </option>
-                ))}
-              </select>
-            ) : undefined
-          }
-        />
-      </div>
     </div>
   );
 }

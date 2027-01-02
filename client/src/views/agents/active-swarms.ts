@@ -42,3 +42,18 @@ export function swarmDisplayHandle(handles: string[]) {
   const shared = parts[0]?.slice(0, prefix).join("-");
   return (handle: string) => (shared && handle.startsWith(`${shared}-`) ? handle.slice(shared.length + 1) : handle);
 }
+
+// Only edit standalone handles. Preserve addresses and quoted code in the draft.
+export function swarmDraftRecipients(draft: string, remove: string[] = []) {
+  const handles = new Set<string>();
+  const text = draft.replace(
+    /```[\s\S]*?(?:```|$)|`[^`\n]*(?:`|$)|(?<![\p{L}\p{N}_.-])@([\p{L}\p{N}_-]+) ?/gu,
+    (token, handle?: string) => {
+      if (!handle) return token;
+      const name = handle.toLowerCase();
+      handles.add(name);
+      return remove.includes(name) ? "" : token;
+    },
+  );
+  return { handles, text };
+}

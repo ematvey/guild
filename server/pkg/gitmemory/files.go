@@ -20,15 +20,22 @@ import (
 )
 
 type Request struct {
+	IncludeHistory               bool
 	Action, Path, Revision, Base string
 	Content                      *string
 }
+type FileRevision struct {
+	Revision string    `json:"revision"`
+	Author   string    `json:"author"`
+	Time     time.Time `json:"time"`
+}
 type Result struct {
-	Revision string   `json:"revision"`
-	Files    []string `json:"files,omitempty"`
-	Content  *string  `json:"content,omitempty"`
-	Blob     string   `json:"blob,omitempty"`
-	Author   string   `json:"revision_author,omitempty"`
+	History  []FileRevision `json:"history,omitempty"`
+	Revision string         `json:"revision"`
+	Files    []string       `json:"files,omitempty"`
+	Content  *string        `json:"content,omitempty"`
+	Blob     string         `json:"blob,omitempty"`
+	Author   string         `json:"revision_author,omitempty"`
 }
 
 func validPath(p string) bool {
@@ -102,6 +109,16 @@ func Apply(data []byte, head, author string, req Request) (Result, []byte, error
 			if req.Action == "read" {
 				body, err := file.Contents()
 				result.Content = &body
+				if err == nil && req.IncludeHistory {
+					log, e := repo.Log(&git.LogOptions{From: plumbing.NewHash(head), PathFilter: func(name string) bool { return name == req.Path }})
+					if e != nil {
+						return result, nil, e
+					}
+					err = log.ForEach(func(c *object.Commit) error {
+						result.History = append(result.History, FileRevision{Revision: c.Hash.String(), Author: c.Author.Name, Time: c.Author.When})
+						return nil
+					})
+				}
 				return result, nil, err
 			}
 		} else if !errors.Is(err, object.ErrFileNotFound) {

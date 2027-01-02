@@ -165,7 +165,7 @@ func (h *Handler) readSwarmFile(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		result, _, err = gitmemory.Apply(data, head, "", gitmemory.Request{Action: "read", Path: r.URL.Query().Get("path"), Revision: r.URL.Query().Get("revision")})
+		result, _, err = gitmemory.Apply(data, head, "", gitmemory.Request{Action: "read", IncludeHistory: true, Path: r.URL.Query().Get("path"), Revision: r.URL.Query().Get("revision")})
 		return err
 	})
 	if err != nil {

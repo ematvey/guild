@@ -1,3 +1,4 @@
+import { swarmDraftRecipients } from "./active-swarms";
 import { expect, it } from "vitest";
 import type { ChannelTask } from "../../lib/api/channel-tasks";
 import type { AgentSwarm } from "../../lib/api/swarms";
@@ -30,4 +31,12 @@ it("shortens only shared prefixes and keeps roles and ordinals", () => {
   expect(display("team-ops-builder-2")).toBe("builder-2");
   expect(display("other-builder-2")).toBe("other-builder-2");
   expect(swarmDisplayHandle(["alpha-builder-1", "beta-builder-1"])("alpha-builder-1")).toBe("alpha-builder-1");
+});
+
+it("keeps code and email intact when retargeting a message", () => {
+  const { handles, text } = swarmDraftRecipients("@builder-1 @tester-1 check `@builder-1` and a@builder-1.example", [
+    "builder-1",
+  ]);
+  expect([...handles]).toEqual(["builder-1", "tester-1"]);
+  expect(text).toBe("@tester-1 check `@builder-1` and a@builder-1.example");
 });
