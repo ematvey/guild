@@ -2,11 +2,14 @@ package channels
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/machines"
 )
@@ -27,6 +30,7 @@ const (
 	DefaultSwarmMonitorInterval      = 30 * time.Second
 	DefaultSwarmStartupGraceWindow   = 90 * time.Second
 	DefaultMachineOfflineGraceWindow = 3 * time.Minute
+	DefaultPingPongAdvisoryThreshold = 8
 )
 
 // RunProbeResult is the outcome of a Guild-controlled liveness probe for one
@@ -59,10 +63,67 @@ type MachineTelemetryLookup interface {
 	GetMachineTelemetrySnapshot(ctx context.Context, orgID, machineID string) (*machines.MachineTelemetrySnapshot, error)
 }
 
-// MachineTelemetryRunProber checks Team Machine telemetry to determine whether
-// an external-harness swarm peer's process is still alive.
+// HostedTurnLookup checks live turn_commands state for hosted swarm peers
+// (where peer.Harness == "").
+type HostedTurnLookup interface {
+	ProbeHostedTurn(ctx context.Context, orgID string, peer SwarmPeer, now time.Time, graceWindow time.Duration) RunProbeResult
+}
+
+// ProbeHostedTurn inspects turn_commands for a working hosted swarm peer to
+// determine whether its turn is actively running, settled, or missing.
+func (s *Store) ProbeHostedTurn(ctx context.Context, orgID string, peer SwarmPeer, now time.Time, graceWindow time.Duration) RunProbeResult {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) || !crypto.IsUUID(peer.InstanceID) {
+		return RunProbeResult{State: RunProbeStateUnknown, Reason: "hosted turn lookup unavailable"}
+	}
+	var chatID string
+	if peer.ChatID != nil && crypto.IsUUID(*peer.ChatID) {
+		chatID = *peer.ChatID
+	}
+	var status string
+	var finishedAt *time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(status, ''), finished_at
+		FROM turn_commands
+		WHERE org_id = $1::uuid
+		  AND (
+		    (
+		      request->'metadata'->>'swarm_instance_id' = $2::text
+		      AND request->'metadata'->>'swarm_peer_id' = $3::text
+		      AND request->'metadata'->>'swarm_turn_count' = $4::text
+		    )
+		    OR ($5 <> '' AND chat_id = $5::uuid AND (
+		      request->'metadata'->>'swarm_instance_id' = $2::text
+		      OR COALESCE(request->'metadata'->>'swarm_instance_id', '') = ''
+		    ))
+		  )
+		ORDER BY position DESC
+		LIMIT 1`,
+		orgID, peer.InstanceID, peer.ID, fmt.Sprintf("%d", peer.TurnCount), chatID,
+	).Scan(&status, &finishedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if now.Sub(peerRecencyTime(peer)) >= graceWindow {
+			return RunProbeResult{State: RunProbeStateDead, Reason: "hosted turn missing from runtime"}
+		}
+		return RunProbeResult{State: RunProbeStateUnknown, Reason: "awaiting hosted turn admission"}
+	}
+	if err != nil {
+		return RunProbeResult{State: RunProbeStateUnknown, Reason: "hosted turn query unavailable"}
+	}
+	if finishedAt == nil {
+		switch strings.ToLower(strings.TrimSpace(status)) {
+		case "pending", "submitted", "running":
+			return RunProbeResult{State: RunProbeStateAlive, Reason: "hosted turn active in runtime"}
+		}
+	}
+	return RunProbeResult{State: RunProbeStateUnknown, Reason: "hosted turn settled; awaiting reconciliation"}
+}
+
+// MachineTelemetryRunProber checks Team Machine telemetry (for external-harness
+// peers) and hosted turn_commands state (for hosted peers) to determine whether
+// a working swarm peer's execution is still alive.
 type MachineTelemetryRunProber struct {
 	lookup             MachineTelemetryLookup
+	hosted             HostedTurnLookup
 	isOnline           func(machineID string) bool
 	graceWindow        time.Duration
 	offlineGraceWindow time.Duration
@@ -77,6 +138,11 @@ func NewMachineTelemetryRunProber(lookup MachineTelemetryLookup, isOnline func(m
 		offlineGraceWindow: DefaultMachineOfflineGraceWindow,
 		now:                time.Now,
 	}
+}
+
+func (p *MachineTelemetryRunProber) WithHostedTurnLookup(h HostedTurnLookup) *MachineTelemetryRunProber {
+	p.hosted = h
+	return p
 }
 
 func (p *MachineTelemetryRunProber) WithGraceWindow(d time.Duration) *MachineTelemetryRunProber {
@@ -101,11 +167,17 @@ func (p *MachineTelemetryRunProber) WithClock(fn func() time.Time) *MachineTelem
 }
 
 func (p *MachineTelemetryRunProber) ProbeRun(ctx context.Context, peer SwarmPeer, orgID string) RunProbeResult {
-	if p == nil || p.lookup == nil {
+	if p == nil {
 		return RunProbeResult{State: RunProbeStateUnknown, Reason: "telemetry lookup unavailable"}
 	}
 	if strings.TrimSpace(peer.Harness) == "" {
+		if p.hosted != nil {
+			return p.hosted.ProbeHostedTurn(ctx, orgID, peer, p.now().UTC(), p.graceWindow)
+		}
 		return RunProbeResult{State: RunProbeStateUnknown, Reason: "hosted runtime"}
+	}
+	if p.lookup == nil {
+		return RunProbeResult{State: RunProbeStateUnknown, Reason: "telemetry lookup unavailable"}
 	}
 	machineID := strings.TrimSpace(peer.MachineID)
 	if machineID == "" {
@@ -205,13 +277,14 @@ func snapshotTelemetryTime(snap *machines.MachineTelemetrySnapshot) time.Time {
 // and task-assigned SwarmInstances after restarts and probes external-harness
 // liveness without imposing wall-clock deadlines.
 type SwarmMonitor struct {
-	store       *Store
-	probe       RunProbeSource
-	dispatcher  SwarmDispatcher
-	logger      *slog.Logger
-	interval    time.Duration
-	graceWindow time.Duration
-	now         func() time.Time
+	store             *Store
+	probe             RunProbeSource
+	dispatcher        SwarmDispatcher
+	logger            *slog.Logger
+	interval          time.Duration
+	graceWindow       time.Duration
+	pingPongThreshold int
+	now               func() time.Time
 }
 
 func NewSwarmMonitor(store *Store, probe RunProbeSource, dispatcher SwarmDispatcher, logger *slog.Logger) *SwarmMonitor {
@@ -219,14 +292,22 @@ func NewSwarmMonitor(store *Store, probe RunProbeSource, dispatcher SwarmDispatc
 		logger = slog.Default()
 	}
 	return &SwarmMonitor{
-		store:       store,
-		probe:       probe,
-		dispatcher:  dispatcher,
-		logger:      logger,
-		interval:    DefaultSwarmMonitorInterval,
-		graceWindow: DefaultSwarmStartupGraceWindow,
-		now:         time.Now,
+		store:             store,
+		probe:             probe,
+		dispatcher:        dispatcher,
+		logger:            logger,
+		interval:          DefaultSwarmMonitorInterval,
+		graceWindow:       DefaultSwarmStartupGraceWindow,
+		pingPongThreshold: DefaultPingPongAdvisoryThreshold,
+		now:               time.Now,
 	}
+}
+
+func (m *SwarmMonitor) WithPingPongThreshold(n int) *SwarmMonitor {
+	if n >= 4 {
+		m.pingPongThreshold = n
+	}
+	return m
 }
 
 func (m *SwarmMonitor) WithInterval(d time.Duration) *SwarmMonitor {
@@ -358,7 +439,110 @@ func (m *SwarmMonitor) SweepOnce(ctx context.Context) (reaped int, err error) {
 			continue
 		}
 	}
+	m.checkPingPongAdvisories(ctx)
 	return reaped, nil
+}
+
+// checkPingPongAdvisories inspects active swarms for unproductive two-peer
+// ping-pong loops (N consecutive alternating agent posts with no human input
+// and no shared memory commit) and posts a single non-destructive advisory
+// message without ever killing or capping runs.
+func (m *SwarmMonitor) checkPingPongAdvisories(ctx context.Context) {
+	threshold := m.pingPongThreshold
+	if threshold < 4 || m.store == nil || m.store.pool == nil {
+		return
+	}
+	rows, err := m.store.pool.Query(ctx, `
+		SELECT id::text, org_id::text
+		FROM swarm_instances
+		WHERE ended_at IS NULL AND NOT paused`)
+	if err != nil {
+		return
+	}
+	type activeInst struct{ id, orgID string }
+	var active []activeInst
+	for rows.Next() {
+		var a activeInst
+		if sErr := rows.Scan(&a.id, &a.orgID); sErr == nil {
+			active = append(active, a)
+		}
+	}
+	rows.Close()
+
+	for _, inst := range active {
+		postRows, qErr := m.store.pool.Query(ctx, `
+			SELECT sender_handle, created_at
+			FROM swarm_posts
+			WHERE instance_id = $1 AND topic = '' AND recipient_handle = ''
+			ORDER BY id DESC
+			LIMIT $2`,
+			inst.id, threshold,
+		)
+		if qErr != nil {
+			continue
+		}
+		type streakPost struct {
+			sender    string
+			createdAt time.Time
+		}
+		var recent []streakPost
+		for postRows.Next() {
+			var sp streakPost
+			if sErr := postRows.Scan(&sp.sender, &sp.createdAt); sErr == nil {
+				recent = append(recent, sp)
+			}
+		}
+		postRows.Close()
+		if len(recent) < threshold {
+			continue
+		}
+		h0, h1 := strings.TrimSpace(recent[0].sender), strings.TrimSpace(recent[1].sender)
+		if h0 == "" || h1 == "" || strings.EqualFold(h0, h1) {
+			continue
+		}
+		alternating := true
+		for i, sp := range recent {
+			want := h0
+			if i%2 == 1 {
+				want = h1
+			}
+			if !strings.EqualFold(strings.TrimSpace(sp.sender), want) {
+				alternating = false
+				break
+			}
+		}
+		if !alternating {
+			continue
+		}
+		streakStart := recent[len(recent)-1].createdAt
+		var hasFileProgress bool
+		_ = m.store.pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM swarm_files
+				WHERE instance_id = $1 AND updated_at > $2
+			)`,
+			inst.id, streakStart,
+		).Scan(&hasFileProgress)
+		if hasFileProgress {
+			continue
+		}
+
+		handles := []string{h0, h1}
+		sort.Strings(handles)
+		body := fmt.Sprintf("[Swarm advisory] @%s and @%s have exchanged %d consecutive messages without a shared memory update or human input. Converge on a decision, publish concrete results to swarm_memory, or ask the human if blocked.", handles[0], handles[1], threshold)
+		var posted SwarmPost
+		if insErr := m.store.pool.QueryRow(ctx, `
+			INSERT INTO swarm_posts(instance_id, author, sender_handle, addressed_handles, human_reply, body)
+			VALUES($1, 'Swarm monitor', '', $2, false, $3)
+			RETURNING id, author, sender_handle, addressed_handles, human_reply, body, created_at`,
+			inst.id, handles, body,
+		).Scan(&posted.ID, &posted.Author, &posted.SenderHandle, &posted.AddressedHandles, &posted.HumanReply, &posted.Body, &posted.CreatedAt); insErr == nil {
+			_ = notifySwarmInstanceChanged(ctx, m.store.pool, inst.orgID, inst.id)
+			if m.dispatcher != nil {
+				m.dispatcher.DeliverLivePeerPost(ctx, inst.orgID, inst.id, posted)
+			}
+		}
+	}
 }
 
 func (m *SwarmMonitor) reconcileUnadmittedClaim(ctx context.Context, c workingPeerCandidate) bool {

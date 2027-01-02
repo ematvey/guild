@@ -2,11 +2,13 @@ package runtime_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/testutil"
 )
 
@@ -81,5 +83,115 @@ func TestUpsertProfileSeedsMemoryIndex(t *testing.T) {
 	}
 	if updated.Content != "# Memory\n\nCustom note." {
 		t.Errorf("updated content = %q, want %q", updated.Content, "# Memory\n\nCustom note.")
+	}
+}
+
+func TestProfileMemoryUnifiedGitRepoAndCAS(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+
+	objects := s3.NewMemoryStore()
+	store := runtime.NewStore(pool).WithObjects(objects)
+	harness, err := store.UpsertHarness(ctx, runtime.HarnessRow{
+		OrgID:    &orgID,
+		Slug:     "test-harness-git",
+		Label:    "Test Harness",
+		ImageRef: "ghcr.io/example/harness@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("upsert harness: %v", err)
+	}
+	profile, err := store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:     orgID,
+		Slug:      "git-memory-agent",
+		Label:     "Git Memory Agent",
+		HarnessID: harness.ID,
+	})
+	if err != nil {
+		t.Fatalf("upsert profile: %v", err)
+	}
+
+	// Upsert creates a Git commit in memory_repos(scope='profile', slug='memory').
+	f1, err := store.UpsertAgentMemoryFile(ctx, orgID, profile.ID, "environment.md", "Environment", "CUDA 12.4", "agent")
+	if err != nil {
+		t.Fatalf("UpsertAgentMemoryFile: %v", err)
+	}
+	if f1.Revision == "" {
+		t.Fatalf("expected Git revision SHA on upserted profile memory file")
+	}
+
+	// Second update advances history.
+	f2, err := store.UpsertAgentMemoryFile(ctx, orgID, profile.ID, "environment.md", "Environment", "CUDA 12.6", "user")
+	if err != nil {
+		t.Fatalf("second UpsertAgentMemoryFile: %v", err)
+	}
+	if f2.Revision == "" || f2.Revision == f1.Revision {
+		t.Fatalf("expected new revision SHA, got %q (prev %q)", f2.Revision, f1.Revision)
+	}
+
+	gitRes, err := store.ReadProfileMemoryGit(ctx, orgID, profile.ID, "environment.md", "", true)
+	if err != nil {
+		t.Fatalf("ReadProfileMemoryGit: %v", err)
+	}
+	if gitRes.Content == nil || *gitRes.Content != "CUDA 12.6" {
+		t.Fatalf("unexpected git content: %+v", gitRes)
+	}
+	if len(gitRes.History) < 2 {
+		t.Fatalf("expected at least 2 commits in history for environment.md, got %d", len(gitRes.History))
+	}
+
+	// Concurrent writes to distinct files compose via lock-free optimistic CAS.
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, tc := range []struct{ path, content string }{
+		{"notes-a.md", "alpha note"},
+		{"notes-b.md", "beta note"},
+	} {
+		tc := tc
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, uErr := store.UpsertAgentMemoryFile(ctx, orgID, profile.ID, tc.path, tc.path, tc.content, "agent")
+			errs <- uErr
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		if e != nil {
+			t.Fatalf("concurrent profile memory upsert failed: %v", e)
+		}
+	}
+	for _, tc := range []struct{ path, want string }{
+		{"notes-a.md", "alpha note"},
+		{"notes-b.md", "beta note"},
+	} {
+		res, rErr := store.ReadProfileMemoryGit(ctx, orgID, profile.ID, tc.path, "", false)
+		if rErr != nil || res.Content == nil || *res.Content != tc.want {
+			t.Fatalf("expected %s=%q in git repo after concurrent CAS, got %+v err=%v", tc.path, tc.want, res, rErr)
+		}
+	}
+
+	// Dream patch deletes one file and updates MEMORY.md in one commit.
+	if _, err := store.ApplyDreamMemoryPatch(ctx, orgID, profile.ID, nil, []string{"notes-a.md"}, []runtime.DreamMemoryUpsert{
+		{Path: "MEMORY.md", Title: "Memory Index", Content: "# Memory\n\nConsolidated index."},
+	}); err != nil {
+		t.Fatalf("ApplyDreamMemoryPatch: %v", err)
+	}
+	if _, err := store.ReadProfileMemoryGit(ctx, orgID, profile.ID, "notes-a.md", "", false); err == nil {
+		t.Fatalf("expected deleted file notes-a.md to be absent from latest Git commit")
+	}
+	memIdx, err := store.ReadProfileMemoryGit(ctx, orgID, profile.ID, "MEMORY.md", "", false)
+	if err != nil || memIdx.Content == nil || *memIdx.Content != "# Memory\n\nConsolidated index." {
+		t.Fatalf("expected updated MEMORY.md in git repo, got %+v err=%v", memIdx, err)
 	}
 }

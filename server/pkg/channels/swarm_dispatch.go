@@ -55,6 +55,9 @@ func (d *AgentDispatcher) RunPendingPeers(orgID, instanceID string) {
 
 // DeliverLivePeerPost delivers a newly posted swarm message to currently working
 // target peers at the next durable step boundary when steering delivery is wired.
+// On successful live delivery, it advances the peer's consumed watermark and
+// clears redundant pending wakeups so the steered message is not replayed on
+// the next turn.
 func (d *AgentDispatcher) DeliverLivePeerPost(ctx context.Context, orgID, instanceID string, post SwarmPost) {
 	if d == nil || d.store == nil || d.steerPeer == nil || !crypto.IsUUID(instanceID) {
 		return
@@ -85,12 +88,67 @@ func (d *AgentDispatcher) DeliverLivePeerPost(ctx context.Context, orgID, instan
 		} else if post.RecipientHandle != "" {
 			continue
 		}
+
+		// Collect any unseen intermediate room posts between this peer's
+		// consumed cursor and post.ID so advancing consumed to post.ID never
+		// skips context.
+		var b strings.Builder
+		if post.ID > 0 {
+			rows, qErr := d.store.pool.Query(ctx, `
+				SELECT m.author, m.recipient_handle, m.body
+				FROM swarm_posts m
+				JOIN swarm_peers sp ON sp.instance_id = m.instance_id AND sp.handle = $2
+				WHERE m.instance_id = $1 AND m.topic = ''
+				  AND m.id > sp.consumed AND m.id < $3
+				  AND (
+				    m.recipient_handle = ''
+				    OR (m.recipient_handle <> '' AND (m.recipient_handle = $2 OR m.sender_handle = $2))
+				  )
+				ORDER BY m.id ASC
+				LIMIT 20`,
+				instanceID, p.Handle, post.ID,
+			)
+			if qErr == nil {
+				for rows.Next() {
+					var auth, recip, body string
+					if sErr := rows.Scan(&auth, &recip, &body); sErr == nil {
+						if recip != "" {
+							fmt.Fprintf(&b, "[DM %s -> @%s]: %s\n", auth, recip, body)
+						} else {
+							fmt.Fprintf(&b, "Swarm message from %s: %s\n", auth, body)
+						}
+					}
+				}
+				rows.Close()
+			}
+		}
 		scope := "Swarm message"
 		if post.RecipientHandle != "" {
 			scope = "Direct message"
 		}
-		text := fmt.Sprintf("%s from %s: %s", scope, post.Author, post.Body)
-		_ = d.steerPeer(ctx, *p.ChatID, text)
+		fmt.Fprintf(&b, "%s from %s: %s", scope, post.Author, post.Body)
+		if err := d.steerPeer(ctx, *p.ChatID, b.String()); err == nil && post.ID > 0 {
+			// Advance consumed watermark and clear pending_by if no newer post
+			// already requires a follow-up turn.
+			_, _ = d.store.pool.Exec(ctx, `
+				UPDATE swarm_peers
+				SET consumed = GREATEST(consumed, $3),
+				    pending_by = CASE
+				      WHEN EXISTS (
+				        SELECT 1 FROM swarm_posts m
+				        WHERE m.instance_id = $1 AND m.topic = '' AND m.id > $3
+				          AND (
+				            m.recipient_handle = $2
+				            OR (m.recipient_handle = '' AND ($2 = ANY(m.addressed_handles) OR (m.sender_handle = '' AND COALESCE(cardinality(m.addressed_handles), 0) = 0)))
+				          )
+				      ) THEN pending_by
+				      ELSE NULL
+				    END,
+				    updated_at = now()
+				WHERE instance_id = $1 AND handle = $2 AND status = 'working'`,
+				instanceID, p.Handle, post.ID,
+			)
+		}
 	}
 }
 
@@ -246,7 +304,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 			       FROM swarm_posts m
 			       WHERE m.instance_id = i.id AND m.topic = '' AND m.id > p.consumed
 			         AND (
-			           (m.recipient_handle = '' AND (COALESCE(cardinality(m.addressed_handles), 0) = 0 OR p.handle = ANY(m.addressed_handles) OR m.sender_handle = p.handle))
+			           m.recipient_handle = ''
 			           OR (m.recipient_handle <> '' AND (m.recipient_handle = p.handle OR m.sender_handle = p.handle))
 			         )), '[]'::json),
 			       COALESCE((SELECT max(id) FROM swarm_posts WHERE instance_id = i.id AND topic = ''), 0),
@@ -280,6 +338,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 			    pending_is_admin = false,
 			    active_caller_user_id = $3::uuid,
 			    active_caller_is_admin = $4,
+			    consumed = GREATEST(consumed, $5),
 			    admission_pending = true,
 			    turn_count = turn_count + 1,
 			    turn_started_at = now(),
@@ -288,7 +347,7 @@ func (d *AgentDispatcher) runSwarmPeer(orgID, instanceID, handle string) {
 			    status_reason = '',
 			    updated_at = now()
 			WHERE instance_id = $1 AND handle = $2`,
-			instanceID, handle, caller, callerIsAdmin,
+			instanceID, handle, caller, callerIsAdmin, seq,
 		); err != nil {
 			return err
 		}
@@ -465,7 +524,7 @@ func buildSwarmPeerPrompt(
 			}
 		}
 		if dormantCount > 0 {
-			fmt.Fprintf(&b, "+ %d dormant peers (call swarm_roster(include_dormant=true) to list all; addressing any @handle wakes them).\n", dormantCount)
+			fmt.Fprintf(&b, "+ %d older idle peers (call swarm_roster(include_dormant=true) to list all; addressing any @handle wakes them).\n", dormantCount)
 		}
 	}
 	fmt.Fprintf(&b, "Your final reply is shared with the conversation. Address a peer by @handle or use swarm_post to wake them.\n%s\n%s\n", swarmMessageGuidance, sharedConversationGuidance)

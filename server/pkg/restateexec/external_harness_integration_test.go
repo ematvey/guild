@@ -207,7 +207,7 @@ func runExternalHarnessFakeACP() {
 					})
 				}
 
-				userText := strings.TrimSpace(strings.TrimSuffix(text, externalHarnessNoSubagentsGuardrail))
+				userText := strings.TrimSpace(text)
 				switch {
 				case strings.Contains(userText, "DO_SLOW"):
 					emit(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "working..."}})
@@ -891,17 +891,4 @@ func TestExternalHarnessACPIntegration(t *testing.T) {
 	resSteer := attachWorkflowEventually[TurnResult](t, env.Ingress(), turnService, msgSteer, 20*time.Second)
 	require.Equal(t, "completed", resSteer.Status, "steer turn error: %s", resSteer.Error)
 	require.Contains(t, resSteer.Text, "reply(STEERED_NOW|")
-}
-
-func TestInjectExternalHarnessGuardrail(t *testing.T) {
-	got := injectExternalHarnessGuardrail("Run benchmarks")
-	require.Contains(t, got, "Run benchmarks")
-	require.Contains(t, got, "Native harness subagents are disabled")
-	require.Contains(t, got, "swarm_add_peer")
-
-	// Idempotent if already present.
-	require.Equal(t, got, injectExternalHarnessGuardrail(got))
-
-	// Empty prompt still returns the guardrail.
-	require.Equal(t, externalHarnessNoSubagentsGuardrail, injectExternalHarnessGuardrail("   "))
 }

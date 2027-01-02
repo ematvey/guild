@@ -173,26 +173,32 @@ peer settles.
 
 Participants interact with their active Swarm through one instance-bound MCP
 toolset (`swarm_post`, `swarm_read`, `swarm_roster`, `swarm_add_peer`,
-`swarm_files`, `swarm_channel`) scoped automatically by the caller’s
+`swarm_memory`, `swarm_channel`) scoped automatically by the caller’s
 authenticated `swarm_instance_id` without requiring a `task_id`. For
-`swarm_post`, the sender chooses `recipients`, `broadcast=true`, or a private
-`to_handle` DM. Targeted and broadcast posts appear in the shared swarm
-conversation and only enter the sender’s and named peers’ agent histories; body
-mentions do not override explicit MCP audiences. Human messages use `@handle`
-mentions outside code to address specific peers, or address the active team when
-unaddressed. Each participant receives shared conversation guidance and decides
-whether the human is addressing them: a normal final answer reaches the
-conversation, an exact `NO_REPLY` stays silent, and private peer DMs stay out of
-the shared conversation.
+`swarm_post`, the sender can mention `@handles` in the body, pass explicit
+`recipients`, set `broadcast=true`, or pass `to_handle` for a private DM. All
+public room posts remain visible in every participant’s room history; addressing
+controls wakeup routing rather than hiding room messages. Human messages use
+`@handle` mentions outside code to address specific peers, or address the active
+team when unaddressed. Each participant receives shared conversation guidance
+and decides whether the human is addressing them: a normal final answer reaches
+the conversation, an exact `NO_REPLY` stays silent, and private peer DMs stay
+out of the shared conversation.
 
 Swarm peers are never permanently deleted; instead, `swarm_roster`, HTTP/socket
-snapshots, prompt context, and the UI apply bounded obsolescence listing. By
+snapshots, prompt context, and the UI apply bounded query pagination. By
 default, listings surface all active/attention peers (`working`, `paused`,
 `failed`) plus the 12 most recently active `idle` peers (configurable via
 `limit` and `include_dormant`), along with `total_peers` and `dormant_count`.
-Older dormant peers age out of default prompt summaries and collapse in the UI
-behind `+ K dormant · Show all`, while their Threads remain inspectable and
-addressing any dormant `@handle` wakes that peer.
+Older idle peers age out of default prompt summaries and collapse in the UI
+behind an expansion control, while their Threads remain inspectable and
+addressing any `@handle` wakes that peer.
+
+`SwarmMonitor` reconciles working peers across both direct and Task-assigned
+instances without imposing wall-clock turn deadlines: it probes external-harness
+processes via Team Machine telemetry, probes hosted peers against active
+`turn_commands`, and emits a single non-destructive advisory message when two
+peers alternate in the room without a shared memory commit or human input.
 
 ## Swarm channels
 
@@ -208,12 +214,14 @@ unchanged. Subscriptions add unread counts to the next Turn without injecting th
 bodies. Directed requests and private messages remain in the main conversation
 and their existing audiences apply.
 
-## Shared swarm files
+## Shared swarm memory
 
-An active participant uses `swarm_files` to publish, list or read text files
+An active participant uses `swarm_memory` to publish, list or read text files
 during a Turn. Guild binds the internal Thread to its participant before
 admission. The authenticated Thread, Profile and current roster select the
-repository. Each direct instance and each Task assignment has its own repository.
+repository. Each direct instance and each Task assignment has its own repository
+in `memory_repos` (`scope = 'swarm'`), sharing the same Git-backed object-storage
+engine and lock-free optimistic CAS as Profile memory (`scope = 'profile'`).
 A Task link does not combine repositories. Private Profile memory stays separate.
 Run viewers see the shared file index, named topics, and live participant state
 over the member socket. Reading a file revision requires access to the assigned
@@ -233,8 +241,9 @@ Each publication commits to the shared Git branch. Participants share a path and
 commit ID in conversation. Reads can select that exact revision. To update a
 file, supply the blob ID from its last read. A stale write returns a conflict so
 the participant can read and reconcile. Edits to different files preserve each
-other. Guild stores the compressed repository in object storage and serializes
-changes to its head in PostgreSQL.
+other. Guild performs object-storage reads, Git commits, and bundle uploads
+outside PostgreSQL transactions and commits head updates via optimistic CAS on
+`memory_repos.version`, retiring replaced bundles to archive garbage collection.
 
 ## Supervision and Task integration
 

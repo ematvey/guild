@@ -52,7 +52,7 @@ func TestSharedHumanContextAndTaskBridge(t *testing.T) {
 		"Audience: Everyone",
 		"@team-builder-1",
 		"@team-lead-1",
-		"+ 3 dormant peers",
+		"+ 3 older idle peers",
 		"ENG-42",
 		"Harden retry budget",
 		"Verify backoff behavior.",

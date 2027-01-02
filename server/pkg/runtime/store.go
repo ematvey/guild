@@ -19,6 +19,7 @@ import (
 
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/threads"
 )
@@ -28,12 +29,22 @@ var reRuntimeSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 // Store manages PostgreSQL persistence for Harnesses, Profiles, Actor bindings,
 // Subagent runs, Dispatch approvals, and runtime-neutral Turn command state.
 type Store struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	objects s3.Store
 }
 
 // NewStore creates a runtime Store backed by pool.
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+// WithObjects attaches object storage so profile memory commits into the
+// unified memory_repos Git store via pkg/gitmemory.
+func (s *Store) WithObjects(objects s3.Store) *Store {
+	if s != nil {
+		s.objects = objects
+	}
+	return s
 }
 
 // Pool exposes the underlying pgxpool for coordinated transactions.
@@ -998,6 +1009,11 @@ func (s *Store) upsertProfile(ctx context.Context, outer pgx.Tx, in ProfileRow) 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if outer == nil && out != nil && s.objects != nil {
+		s.bestEffortCommitProfileMemoryGit(ctx, out.OrgID, out.ID, "system", "Initialize profile memory", map[string]string{
+			MemoryIndexPath: "# Memory\n\nDurable notes, conventions, and lessons learned across tasks.\n",
+		}, nil)
 	}
 	return out, nil
 }

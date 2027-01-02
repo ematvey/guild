@@ -901,7 +901,7 @@ func TestExternalHarnessHeadlessAutoApproveAndMachineSelection(t *testing.T) {
 	const key = "ext-harness-test-key"
 	const apiURL = "https://guild.example.com"
 	mux := http.NewServeMux()
-	registerExternalHarnessCallbacks(mux, key, apiURL, pool, liveHub, execPolicy, nil, logger)
+	registerExternalHarnessCallbacks(mux, key, apiURL, pool, liveHub, execPolicy, nil, logger, nil)
 
 	postExternalRun := func(reqBody restateexec.ExternalHarnessRequest) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(reqBody)
@@ -1172,7 +1172,7 @@ func TestExternalHarnessResolveMachineOwnershipAndAllowedTeams(t *testing.T) {
 
 	const key = "sec-key"
 	mux := http.NewServeMux()
-	registerExternalHarnessCallbacks(mux, key, "https://guild.example.com", pool, liveHub, nil, nil, logger)
+	registerExternalHarnessCallbacks(mux, key, "https://guild.example.com", pool, liveHub, nil, nil, logger, nil)
 
 	postRun := func(reqBody restateexec.ExternalHarnessRequest) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(reqBody)

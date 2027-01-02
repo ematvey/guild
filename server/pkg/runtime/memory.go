@@ -51,6 +51,7 @@ type AgentMemoryFile struct {
 	Path      string    `json:"path"`
 	Title     string    `json:"title"`
 	Content   string    `json:"content"`
+	Revision  string    `json:"revision,omitempty"`
 	UpdatedBy string    `json:"updated_by"` // "dream" | "agent" | "user"
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -99,7 +100,7 @@ func (s *Store) ListAgentMemoryFiles(ctx context.Context, profileID string) ([]A
 		return nil, ErrBadRequest("invalid profile id")
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, org_id::text, profile_id::text, path, title, content, updated_by, created_at, updated_at
+		SELECT id::text, org_id::text, profile_id::text, path, title, content, revision, updated_by, created_at, updated_at
 		FROM agent_memory_files
 		WHERE profile_id = $1::uuid
 		ORDER BY (CASE WHEN path = 'MEMORY.md' THEN 0 ELSE 1 END), updated_at DESC`,
@@ -113,7 +114,7 @@ func (s *Store) ListAgentMemoryFiles(ctx context.Context, profileID string) ([]A
 	out := make([]AgentMemoryFile, 0, 8)
 	for rows.Next() {
 		var f AgentMemoryFile
-		if err := rows.Scan(&f.ID, &f.OrgID, &f.ProfileID, &f.Path, &f.Title, &f.Content, &f.UpdatedBy, &f.CreatedAt, &f.UpdatedAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.OrgID, &f.ProfileID, &f.Path, &f.Title, &f.Content, &f.Revision, &f.UpdatedBy, &f.CreatedAt, &f.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -132,11 +133,11 @@ func (s *Store) GetAgentMemoryFile(ctx context.Context, profileID, rawPath strin
 	}
 	var f AgentMemoryFile
 	err = s.pool.QueryRow(ctx, `
-		SELECT id::text, org_id::text, profile_id::text, path, title, content, updated_by, created_at, updated_at
+		SELECT id::text, org_id::text, profile_id::text, path, title, content, revision, updated_by, created_at, updated_at
 		FROM agent_memory_files
 		WHERE profile_id = $1::uuid AND path = $2`,
 		profileID, path,
-	).Scan(&f.ID, &f.OrgID, &f.ProfileID, &f.Path, &f.Title, &f.Content, &f.UpdatedBy, &f.CreatedAt, &f.UpdatedAt)
+	).Scan(&f.ID, &f.OrgID, &f.ProfileID, &f.Path, &f.Title, &f.Content, &f.Revision, &f.UpdatedBy, &f.CreatedAt, &f.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound("memory file not found")
@@ -190,11 +191,14 @@ func (s *Store) UpsertAgentMemoryFile(ctx context.Context, orgID, profileID, raw
 			content = EXCLUDED.content,
 			updated_by = EXCLUDED.updated_by,
 			updated_at = now()
-		RETURNING id::text, org_id::text, profile_id::text, path, title, content, updated_by, created_at, updated_at`,
+		RETURNING id::text, org_id::text, profile_id::text, path, title, content, revision, updated_by, created_at, updated_at`,
 		crypto.UUIDv7(), orgID, profileID, path, title, content, updatedBy,
-	).Scan(&f.ID, &f.OrgID, &f.ProfileID, &f.Path, &f.Title, &f.Content, &f.UpdatedBy, &f.CreatedAt, &f.UpdatedAt)
+	).Scan(&f.ID, &f.OrgID, &f.ProfileID, &f.Path, &f.Title, &f.Content, &f.Revision, &f.UpdatedBy, &f.CreatedAt, &f.UpdatedAt)
 	if err != nil {
 		return nil, err
+	}
+	if rev := s.bestEffortCommitProfileMemoryGit(ctx, f.OrgID, f.ProfileID, f.UpdatedBy, "Update "+f.Path, map[string]string{f.Path: f.Content}, nil); rev != "" {
+		f.Revision = rev
 	}
 	notifyProfileMemorySync(ctx, s.pool, f.OrgID, f.ProfileID)
 	return &f, nil
@@ -217,6 +221,7 @@ func (s *Store) DeleteAgentMemoryFile(ctx context.Context, profileID, rawPath st
 		}
 		return err
 	}
+	s.bestEffortCommitProfileMemoryGit(ctx, orgID, profileID, "agent", "Delete "+path, nil, []string{path})
 	notifyProfileMemorySync(ctx, s.pool, orgID, profileID)
 	return nil
 }
@@ -686,6 +691,8 @@ func (s *Store) ApplyDreamMemoryPatch(ctx context.Context, orgID, profileID stri
 		return nil, ErrBadRequest("invalid org or profile id")
 	}
 	var changed []string
+	gitUpserts := make(map[string]string, len(upserts))
+	gitDeletes := make([]string, 0, len(deletes))
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if expectedSnapshot != nil {
 			rows, qErr := tx.Query(ctx,
@@ -730,6 +737,7 @@ func (s *Store) ApplyDreamMemoryPatch(ctx context.Context, orgID, profileID stri
 			}
 			if tag.RowsAffected() > 0 {
 				changed = append(changed, "-"+norm)
+				gitDeletes = append(gitDeletes, norm)
 			}
 		}
 		writtenInPatch := make(map[string]bool, len(upserts))
@@ -793,6 +801,7 @@ func (s *Store) ApplyDreamMemoryPatch(ctx context.Context, orgID, profileID stri
 				}
 			}
 			writtenInPatch[path] = true
+			gitUpserts[path] = content
 			changed = append(changed, path)
 		}
 		return nil
@@ -801,6 +810,7 @@ func (s *Store) ApplyDreamMemoryPatch(ctx context.Context, orgID, profileID stri
 		return nil, err
 	}
 	if len(changed) > 0 {
+		s.bestEffortCommitProfileMemoryGit(ctx, orgID, profileID, "dream", "Consolidate profile memory", gitUpserts, gitDeletes)
 		notifyProfileMemorySync(ctx, s.pool, orgID, profileID)
 	}
 	return changed, nil

@@ -758,7 +758,7 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callSwarmAddPeer(ctx, actor, args), nil
 	case "swarm_channel":
 		return h.callSwarmChannel(ctx, actor, args), nil
-	case "swarm_files":
+	case "swarm_memory":
 		return h.callSwarmFiles(ctx, actor, args), nil
 	case "memory_list":
 		return h.callMemoryList(ctx, actor), nil
