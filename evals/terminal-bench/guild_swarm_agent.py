@@ -207,9 +207,9 @@ class GuildSwarmAgent(BaseAgent):
         if submission:
             metrics = await asyncio.to_thread(client.request, "GET", f"/api/v1/tasks/{task_id}/swarm?usage=1")
             usage = metrics.get("usage") or {}
-        messages = final_swarm.get("messages") or []
+        messages = final_swarm.get("posts") or final_swarm.get("messages") or []
         elapsed_sec = round(time.monotonic() - started, 2)
-        members = final_swarm.get("members") or []
+        members = final_swarm.get("peers") or final_swarm.get("members") or []
         member_breakdown = []
         thread_links = []
         total_turns = 0
@@ -217,7 +217,7 @@ class GuildSwarmAgent(BaseAgent):
             turns = int(m.get("turn_count") or m.get("turns") or 0)
             total_turns += turns
             chat_id = m.get("chat_id")
-            chat_url = f"{self._api_url}/c/{chat_id}" if chat_id else None
+            chat_url = f"{self._api_url}/thread/{chat_id}" if chat_id else None
             if chat_url:
                 thread_links.append(chat_url)
             member_breakdown.append(
@@ -268,7 +268,13 @@ class GuildSwarmAgent(BaseAgent):
             "shared_message_count": len(messages),
             "dm_count": final_swarm.get("dm_count"),
             "submission_comment_id": submission.get("id") if submission else None,
-            "submitted_by": submission.get("sender_member_id") if submission else None,
+            "submitted_by": (
+                submission.get("sender_member_id")
+                or submission.get("author_profile_id")
+                or submission.get("author_label")
+            )
+            if submission
+            else None,
             "members": member_breakdown,
             "thread_links": thread_links,
             "langfuse_url": langfuse_link,
