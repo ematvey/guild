@@ -27,7 +27,7 @@ func (d *AgentDispatcher) runSwarmTurn(ctx context.Context, org, caller, profile
    AND i.org_id=$3 AND i.id::text=$4
  GROUP BY s.topic) q`, chat, "@"+handle, org, meta["swarm_instance_id"]).Scan(&summary)
 			if err == nil && summary != "" {
-				prompt += "\nUnread swarm_channel topics: " + summary
+				prompt += "\nUnread swarm_channel channels: " + summary
 			}
 		}
 	}

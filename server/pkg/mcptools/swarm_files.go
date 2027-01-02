@@ -31,17 +31,21 @@ func (h *Handler) callSwarmFiles(ctx context.Context, a *ActorIdentity, args map
 
 func swarmChannelDefinition() toolDefinition {
 	props := map[string]any{"action": map[string]any{"type": "string", "enum": []string{"list", "post", "read", "unread", "subscribe", "unsubscribe", "search"}}}
-	for _, k := range []string{"topic", "body", "query"} {
+	for _, k := range []string{"channel", "body", "query"} {
 		props[k] = map[string]string{"type": "string"}
 	}
-	return toolDefinition{Name: "swarm_channel", Description: "Shared channels within this swarm. List channels and unread counts. Post body to a topic (creates it) without waking anyone. Read all or unread posts by topic, or search by query without marking read. Subscribe to see unread counts on future turns. For urgent requests address peers in the main conversation.", InputSchema: map[string]any{"type": "object", "required": []string{"action"}, "properties": props}}
+	return toolDefinition{Name: "swarm_channel", Description: "Flat shared channels within this swarm. List channels and unread counts. Post body to a channel (creates it) without waking anyone. Read all or unread posts by channel, or search by query without marking read. Subscribe to see unread counts on future turns. For urgent requests address peers in the main conversation.", InputSchema: map[string]any{"type": "object", "required": []string{"action"}, "properties": props}}
 }
 
 func (h *Handler) callSwarmChannel(ctx context.Context, a *ActorIdentity, args map[string]any) map[string]any {
 	if h.deps.SwarmWorkspace == nil {
 		return toolError("shared channels unavailable")
 	}
-	res, err := h.deps.SwarmWorkspace.Channel(ctx, a.OrgID, a.UserID, a.ChatID, a.ProfileID, strArg(args, "action"), strArg(args, "topic"), strArg(args, "body"), strArg(args, "query"))
+	channelName := strArg(args, "channel")
+	if channelName == "" {
+		channelName = strArg(args, "topic")
+	}
+	res, err := h.deps.SwarmWorkspace.Channel(ctx, a.OrgID, a.UserID, a.ChatID, a.ProfileID, strArg(args, "action"), channelName, strArg(args, "body"), strArg(args, "query"))
 	if err != nil {
 		return toolError(err.Error())
 	}

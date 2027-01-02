@@ -343,3 +343,22 @@ it("encodes Add participant panel and mode tabs in swarm URL route", () => {
   fireEvent.click(getAllByText("Cancel")[0]!);
   expect(routes.at(-1)).toBe("activity:team");
 });
+
+it("renders Channels tab and maps legacy topics route to channels", () => {
+  expect(panelRoute("activity:topics:notes").panel).toBe("channels");
+  const { getByText } = render(
+    <SwarmRunView
+      view="activity"
+      route="activity:channels"
+      peers={[]}
+      posts={[]}
+      display={(h) => h}
+      members={[]}
+      composerHeight={80}
+      mention={() => {}}
+      change={() => {}}
+      onTask={() => {}}
+    />,
+  );
+  expect(getByText("No channels yet")).not.toBeNull();
+});
