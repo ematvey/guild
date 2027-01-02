@@ -57,15 +57,12 @@ func peerThreadURL(chatID string) string {
 	return "/thread/" + strings.TrimSpace(chatID)
 }
 
-func swarmParticipantSchema() map[string]any {
-	return map[string]any{
+func swarmParticipantSchema(requireLabel bool) map[string]any {
+	s := map[string]any{
 		"type": "object",
-		"required": []string{
-			"label",
-		},
 		"properties": map[string]any{
 			"label":            map[string]any{"type": "string", "description": "Display name of the agent."},
-			"slug":             map[string]any{"type": "string", "description": "Handle/slug (lowercase letters, digits, hyphens, underscores)."},
+			"slug":             map[string]any{"type": "string", "description": "Optional handle/slug (lowercase letters, digits, hyphens, underscores; derived from label when omitted)."},
 			"description":      map[string]any{"type": "string", "description": "Short role summary."},
 			"system_prompt":    map[string]any{"type": "string", "description": "System instructions for this participant."},
 			"runtime_kind":     map[string]any{"type": "string", "enum": []string{"guild", "external_harness"}, "description": "Execution runtime ('guild' hosted or 'external_harness' on a connected machine)."},
@@ -74,6 +71,10 @@ func swarmParticipantSchema() map[string]any {
 			"machine_pool":     map[string]any{"type": "string", "description": "Optional machine ID or pool override for this participant."},
 		},
 	}
+	if requireLabel {
+		s["required"] = []string{"label"}
+	}
+	return s
 }
 
 func swarmManagementToolDefinitions() []toolDefinition {
@@ -134,7 +135,7 @@ func swarmManagementToolDefinitions() []toolDefinition {
 					},
 					"new_participants": map[string]any{
 						"type":        "array",
-						"items":       swarmParticipantSchema(),
+						"items":       swarmParticipantSchema(true),
 						"description": "Optional inline agent definitions to create inside this swarm template.",
 					},
 				},
@@ -162,12 +163,12 @@ func swarmManagementToolDefinitions() []toolDefinition {
 					},
 					"new_participants": map[string]any{
 						"type":  "array",
-						"items": swarmParticipantSchema(),
+						"items": swarmParticipantSchema(true),
 					},
 					"participant_updates": map[string]any{
 						"type":                 "object",
-						"additionalProperties": swarmParticipantSchema(),
-						"description":          "Map of existing participant profile UUID -> updated agent fields.",
+						"additionalProperties": swarmParticipantSchema(false),
+						"description":          "Map of existing participant profile UUID -> partial agent fields to update (omitted fields are preserved).",
 					},
 				},
 			},
@@ -311,6 +312,74 @@ func swarmManagementToolDefinitions() []toolDefinition {
 	}
 }
 
+func deriveParticipantSlug(label string) string {
+	var b strings.Builder
+	lastDash := true
+	for _, r := range strings.ToLower(strings.TrimSpace(label)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		return "agent"
+	}
+	if len(slug) > 64 {
+		slug = strings.TrimRight(slug[:64], "-")
+	}
+	if slug == "" {
+		return "agent"
+	}
+	return slug
+}
+
+func profileRowFromSummary(s channels.SwarmProfileSummary) runtime.ProfileRow {
+	row := runtime.ProfileRow{
+		ID:                 s.ID,
+		Slug:               s.Slug,
+		Label:              s.Label,
+		Description:        s.RoleSummary,
+		SystemPrompt:       s.SystemPrompt,
+		RuntimeKind:        s.RuntimeKind,
+		HarnessID:          s.HarnessID,
+		ExternalHarness:    s.ExternalHarness,
+		ModelRoute:         s.ModelRoute,
+		MachinePool:        s.MachinePool,
+		SwarmID:            s.SwarmID,
+		DefaultSpaceIDs:    s.DefaultSpaceIDs,
+		CanInvoke:          s.CanInvoke,
+		SponsorID:          s.SponsorID,
+		AllowedTeams:       s.AllowedTeams,
+		DreamEnabled:       s.DreamEnabled,
+		DreamIntervalHours: s.DreamIntervalHours,
+		DreamMinEvents:     s.DreamMinEvents,
+		SessionMode:        "per_task",
+	}
+	if row.RuntimeKind == "" {
+		row.RuntimeKind = "guild"
+	}
+	if row.ExternalHarness == "" && row.RuntimeKind == "external_harness" {
+		row.ExternalHarness = s.Harness
+	}
+	if s.MCPPolicy != nil {
+		row.MCPPolicy = *s.MCPPolicy
+	}
+	if s.EgressProfile != nil {
+		row.EgressProfile = *s.EgressProfile
+	}
+	if s.SubagentPolicy != nil {
+		row.SubagentPolicy = *s.SubagentPolicy
+	}
+	return row
+}
+
 func decodeParticipantRow(raw any) (runtime.ProfileRow, error) {
 	b, err := json.Marshal(raw)
 	if err != nil {
@@ -324,6 +393,9 @@ func decodeParticipantRow(raw any) (runtime.ProfileRow, error) {
 	p.Slug = strings.TrimSpace(p.Slug)
 	if p.Label == "" {
 		return runtime.ProfileRow{}, fmt.Errorf("participant label is required")
+	}
+	if p.Slug == "" {
+		p.Slug = deriveParticipantSlug(p.Label)
 	}
 	if p.RuntimeKind == "" {
 		if strings.TrimSpace(p.ExternalHarness) != "" {
@@ -358,7 +430,7 @@ func decodeParticipantList(args map[string]any, key string) ([]runtime.ProfileRo
 	return out, nil
 }
 
-func decodeParticipantUpdates(args map[string]any) (map[string]runtime.ProfileRow, error) {
+func decodeParticipantUpdates(args map[string]any, existing []channels.SwarmProfileSummary) (map[string]runtime.ProfileRow, error) {
 	raw, ok := args["participant_updates"]
 	if !ok || raw == nil {
 		return nil, nil
@@ -367,13 +439,52 @@ func decodeParticipantUpdates(args map[string]any) (map[string]runtime.ProfileRo
 	if !ok {
 		return nil, fmt.Errorf("participant_updates must be an object")
 	}
+	byID := make(map[string]channels.SwarmProfileSummary, len(existing))
+	for _, p := range existing {
+		byID[p.ID] = p
+	}
 	out := make(map[string]runtime.ProfileRow, len(m))
 	for id, val := range m {
-		row, err := decodeParticipantRow(val)
+		pid := strings.TrimSpace(id)
+		patchObj, ok := val.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("participant_updates[%q] must be an object", pid)
+		}
+		base, found := byID[pid]
+		if !found {
+			return nil, fmt.Errorf("edited agent %q is outside this roster", pid)
+		}
+		// Seed from the existing persisted participant so omitted fields are preserved.
+		merged := profileRowFromSummary(base)
+		b, err := json.Marshal(patchObj)
 		if err != nil {
 			return nil, err
 		}
-		out[strings.TrimSpace(id)] = row
+		if err := json.Unmarshal(b, &merged); err != nil {
+			return nil, err
+		}
+		merged.Label = strings.TrimSpace(merged.Label)
+		merged.Slug = strings.TrimSpace(merged.Slug)
+		if merged.Label == "" {
+			return nil, fmt.Errorf("participant label cannot be empty")
+		}
+		if merged.Slug == "" {
+			merged.Slug = deriveParticipantSlug(merged.Label)
+		}
+		if _, explicitRuntime := patchObj["runtime_kind"]; !explicitRuntime {
+			if rawHarness, hasHarness := patchObj["external_harness"]; hasHarness {
+				if hStr, _ := rawHarness.(string); strings.TrimSpace(hStr) != "" {
+					merged.RuntimeKind = "external_harness"
+				}
+			}
+		}
+		if merged.RuntimeKind == "" {
+			merged.RuntimeKind = "guild"
+		}
+		if merged.SessionMode == "" {
+			merged.SessionMode = "per_task"
+		}
+		out[pid] = merged
 	}
 	return out, nil
 }
@@ -526,7 +637,7 @@ func (h *Handler) callSwarmUpdate(ctx context.Context, actor *ActorIdentity, arg
 		return toolError(err.Error())
 	}
 	patch.NewParticipants = newParticipants
-	updates, err := decodeParticipantUpdates(args)
+	updates, err := decodeParticipantUpdates(args, existing.Participants)
 	if err != nil {
 		return toolError(err.Error())
 	}

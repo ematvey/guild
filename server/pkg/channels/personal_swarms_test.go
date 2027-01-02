@@ -13,7 +13,6 @@ import (
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcptools"
-	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/testutil"
 )
 
@@ -186,7 +185,7 @@ func TestPersonalSwarmsLifecyclePrivacyAndMCP(t *testing.T) {
 		t.Fatal("bob unexpectedly allowed to access Alice's personal swarm participant profile")
 	}
 
-	// 3. Cannot assign a personal swarm to a shared Task.
+	// 3. Cannot assign a personal swarm to a shared Task or attach it to a Board.
 	assigneeType := "swarm"
 	assigneeID := sw.ID
 	if _, err := store.CreateTask(ctx, orgID, aliceID, false, "", channels.CreateTaskInput{
@@ -195,6 +194,12 @@ func TestPersonalSwarmsLifecyclePrivacyAndMCP(t *testing.T) {
 		AssigneeID:   &assigneeID,
 	}); err == nil {
 		t.Fatal("expected error when assigning personal swarm to a task")
+	}
+	if _, err := store.CreateBoard(ctx, orgID, adminID, channels.CreateBoardInput{
+		Name:           "Shared Board",
+		MemberSwarmIDs: []string{sw.ID},
+	}); err == nil {
+		t.Fatal("expected error when adding personal swarm to board member_swarm_ids")
 	}
 
 	// 4. Personal chat MCP tools: list_machines, list_swarms, swarm_create, swarm_start,
@@ -298,12 +303,22 @@ func TestPersonalSwarmsLifecyclePrivacyAndMCP(t *testing.T) {
 		t.Fatalf("end failed: %+v", res)
 	}
 
-	// Create and delete another personal swarm via MCP directly.
+	// Create a personal swarm with label-only participants (slugs auto-derived),
+	// verify partial participant_updates preserves omitted fields (system_prompt,
+	// runtime_kind, external_harness), and delete via MCP.
 	createdViaMCP, isErr := callTool(aliceMCP, "swarm_create", map[string]any{
 		"label": "MCP Personal Swarm",
-		"new_participants": []runtime.ProfileRow{
-			{Label: "Planner", Slug: "planner", RuntimeKind: "guild"},
-			{Label: "Reviewer", Slug: "reviewer", RuntimeKind: "guild"},
+		"new_participants": []map[string]any{
+			{
+				"label":            "Lead Architect",
+				"system_prompt":    "Own architecture decisions.",
+				"runtime_kind":     "external_harness",
+				"external_harness": "claude",
+				"model_route":      "claude-sonnet-4-5",
+			},
+			{
+				"label": "Code Reviewer",
+			},
 		},
 	})
 	if isErr {
@@ -314,6 +329,33 @@ func TestPersonalSwarmsLifecyclePrivacyAndMCP(t *testing.T) {
 	if createdViaMCP["url"] != "/agents/swarm:"+mcpSwarmID {
 		t.Fatalf("unexpected url: %+v", createdViaMCP["url"])
 	}
+	mcpParts := mcpSwarm["participants"].([]any)
+	leadPartID := mcpParts[0].(map[string]any)["id"].(string)
+	if mcpParts[0].(map[string]any)["slug"] != "lead-architect" {
+		t.Fatalf("expected auto-derived slug lead-architect, got %+v", mcpParts[0])
+	}
+
+	// Partial update of model_route must preserve system_prompt, runtime_kind, and external_harness.
+	updatedViaMCP, isErr := callTool(aliceMCP, "swarm_update", map[string]any{
+		"swarm_id": mcpSwarmID,
+		"participant_updates": map[string]any{
+			leadPartID: map[string]any{
+				"model_route": "claude-opus-4-5",
+			},
+		},
+	})
+	if isErr {
+		t.Fatalf("swarm_update via MCP failed: %+v", updatedViaMCP)
+	}
+	updParts := updatedViaMCP["swarm"].(map[string]any)["participants"].([]any)
+	updLead := updParts[0].(map[string]any)
+	if updLead["model_route"] != "claude-opus-4-5" ||
+		updLead["system_prompt"] != "Own architecture decisions." ||
+		updLead["runtime_kind"] != "external_harness" ||
+		updLead["external_harness"] != "claude" {
+		t.Fatalf("partial swarm_update lost participant fields: %+v", updLead)
+	}
+
 	if delRes, isErr := callTool(aliceMCP, "swarm_delete", map[string]any{"swarm_id": mcpSwarmID}); isErr || delRes["deleted"] != true {
 		t.Fatalf("swarm_delete via MCP failed: %+v", delRes)
 	}

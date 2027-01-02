@@ -145,9 +145,9 @@ export function memberMentionHandle(member: Pick<ChannelMember, "id" | "label" |
   return local || member.id;
 }
 
-/** Escapes brackets in a Markdown link label so `[label](url)` stays valid. */
+/** Escapes backslashes and brackets in a Markdown link label so `[label](url)` stays valid. */
 function escapeMarkdownLabel(label: string): string {
-  return label.replace(/[[\]]/g, "\\$&");
+  return label.replace(/[\\[\]]/g, "\\$&");
 }
 
 /** Performs an in-app SPA navigation by updating history and notifying the route hook. */
